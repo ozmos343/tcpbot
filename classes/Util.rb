@@ -886,3 +886,5 @@ module Util
     end
   end
 end
+
+require_relative 'PluginBase.rb'
