@@ -2,6 +2,7 @@
 
 require 'pathname'
 require 'cinch'
+require_relative 'CinchPatch.rb'
 require 'json'
 require 'sqlite3'
 require_relative 'Hooks.rb'
