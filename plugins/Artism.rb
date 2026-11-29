@@ -20,7 +20,7 @@ class Artism
   @clist = %w{
     art art.play art.random art.list art.search art.query
     art.listen art.done art.cancel art.status
-    art.user art.mine art.info
+    art.user art.mine art.info art.throttle
   }
 
   @@commands["art"] = ":art [<name>] - play art by <name>, or play random art if no name given"
@@ -36,6 +36,7 @@ class Artism
   @@commands["art.user"] = ":art.user [<nick>] - list art saved by <nick> (defaults to yourself)"
   @@commands["art.mine"] = ":art.mine - list art saved by you"
   @@commands["art.info"] = ":art.info <name> - view provenance and details for an art file"
+  @@commands["art.throttle"] = ":art.throttle [<param> <val>] - view or configure flood throttling for art playback"
 
   # Top-level and sub-level command matches
   match(/art$/, method: :artspew)
@@ -62,6 +63,7 @@ class Artism
   match(/art\.mine$/, method: :list_my_art)
 
   match(/art\.info (.+)/, method: :art_info)
+  match(/art\.throttle(?:\s+(.+))?$/, method: :art_throttle)
 
   # Passive listener to capture lines when in listen mode
   listen_to :message, method: :capture_line
@@ -112,7 +114,7 @@ class Artism
         header = "%s %s%s" % [Format(:red, "Now playing: "), Format(:red, :bold, row['name']), author_tag]
         raw_art = Zlib::Inflate.inflate(row['content'])
         lines = raw_art.split(/\r?\n/)
-        send_throttled_lines(m, lines, header: header, group_size: 4, line_delay: 0.35, group_delay: 1.2)
+        send_throttled_lines(m, lines, 'art', header: header)
       rescue => e
         m.reply "#{m.user.nick}: #{exc}\n(THERE WAS A FUCKIN ERROR OR SOME SHIT IDK: #{e})"
       end
@@ -354,6 +356,26 @@ class Artism
       size = "#{row['size']} bytes"
       hash_short = row['hash'] ? row['hash'][0..9] : 'unknown'
       m.reply "#{m.user.nick}: [Artism] '#{row['name']}' | Author: #{author} | Saved: #{saved} | Length: #{lines} | Size: #{size} | SHA: #{hash_short}"
+    end
+  end
+
+  def art_throttle(m, args = nil)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue 'default'
+    if args.nil? || args.strip.empty?
+      cfg = Util::ThrottleManager.get(server, 'art')
+      status = cfg[:enabled] ? "ENABLED" : "DISABLED"
+      m.reply "#{m.user.nick}: [Art Throttle] status: #{status} | group_size: #{cfg[:group_size]} lines | line_delay: #{cfg[:line_delay]}s | group_delay: #{cfg[:group_delay]}s (use :throttle.set art <param> <val> to change)"
+    else
+      tokens = args.strip.split(/\s+/)
+      throttle_plugin = Throttle.allocate
+      throttle_plugin.instance_variable_set(:@bot, m.bot)
+      if tokens.length == 1 && (tokens[0] == "toggle" || tokens[0] == "on" || tokens[0] == "off")
+        throttle_plugin.cmd_toggle(m, 'art')
+      elsif tokens.length >= 2
+        throttle_plugin.cmd_set(m, 'art', tokens[0], tokens[1])
+      else
+        m.reply "#{m.user.nick}: usage: :art.throttle or :art.throttle <param> <val> (e.g. :art.throttle line_delay 0.4)"
+      end
     end
   end
 end

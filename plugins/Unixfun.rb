@@ -12,15 +12,17 @@ class Unixfun
   include Util::PasteMaker
   set :prefix, /^:/
 
-  @clist = %w{unix unix.fortune unix.cowsay unix.figlet unix.toilet unix.toilet.fonts}
+  @clist = %w{unix unix.fortune unix.cowsay unix.figlet unix.toilet unix.toilet.fonts unix.toilet.throttle}
   @@commands["unix"] = ":unix - display a random *nix fortune"
   @@commands["unix.fortune"] = ":unix.fortune - *nix fortunes"
   @@commands["unix.cowsay"] = ":unix.cowsay <string> - cowsay with speech bubble"
   @@commands["unix.figlet"] = ":unix.figlet <string> - render banner with FIGlet/TOIlet"
   @@commands["unix.toilet"] = ":unix.toilet [-f font] [--rainbow|--metal] [-F border] <text> - render TOIlet banner with IRC colours"
   @@commands["unix.toilet.fonts"] = ":unix.toilet.fonts [filter] - list available TOIlet/FIGlet fonts (or search with filter)"
+  @@commands["unix.toilet.throttle"] = ":unix.toilet.throttle [<param> <val>] - view or configure flood throttling for TOIlet banners"
   @@commands["toilet"] = ":toilet [-f font] [--rainbow|--metal] <text> - render TOIlet banner with IRC colours"
   @@commands["toilet.fonts"] = ":toilet.fonts [filter] - list available TOIlet/FIGlet fonts"
+  @@commands["toilet.throttle"] = ":toilet.throttle [<param> <val>] - view or configure flood throttling for TOIlet banners"
   @@commands["figlet"] = ":figlet <string> - invoke figlet banner with IRC formatting"
   @@commands["cowsay"] = ":cowsay <string> - invoke cowsay with string"
   @@commands["fortune"] = ":fortune - display random *nix fortune"
@@ -31,6 +33,7 @@ class Unixfun
   match /unix\.cowsay (.+)/, method: :cowsay
   match /unix\.figlet (.+)/, method: :figlet
   match /unix\.toilet\.fonts(?:\s+(.+))?$/, method: :toilet_fonts
+  match /unix\.toilet\.throttle(?:\s+(.+))?$/, method: :toilet_throttle
   match /unix\.toilet(?:\s+(.+))?$/, method: :toilet
 
   # Legacy aliases
@@ -38,6 +41,7 @@ class Unixfun
   match /cowsay (.+)/, method: :cowsay
   match /figlet (.+)/, method: :figlet
   match /toilet\.fonts(?:\s+(.+))?$/, method: :toilet_fonts
+  match /toilet\.throttle(?:\s+(.+))?$/, method: :toilet_throttle
   match /toilet(?:\s+(.+))?$/, method: :toilet
 
   def initialize(*args)
@@ -162,7 +166,7 @@ class Unixfun
     # Try pure Ruby TOIlet engine first (portable, packaged fonts)
     begin
       lines = @toilet.render(text, font_name: font || 'standard', filters: filters, format: :irc)
-      send_throttled_lines(m, lines, group_size: 4, line_delay: 0.3, group_delay: 1.0)
+      send_throttled_lines(m, lines, 'toilet')
       return
     rescue => err
       # Fallback to system binary if available
@@ -175,7 +179,7 @@ class Unixfun
       res = Util::Sandbox.exec_command(escaped_cmd, timeout_sec: 4.0, max_lines: 100)
       if res[:success]
         output_lines = res[:output].split(/\r?\n/).reject { |l| l.strip.empty? }
-        send_throttled_lines(m, output_lines, group_size: 4, line_delay: 0.3, group_delay: 1.0)
+        send_throttled_lines(m, output_lines, 'toilet')
       else
         m.reply "#{m.user.nick}: [TOIlet Error] #{err.message}"
       end
@@ -221,5 +225,25 @@ class Unixfun
     COW
 
     ([top] + body + [bottom, cow]).join("\n")
+  end
+
+  def toilet_throttle(m, args = nil)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue 'default'
+    if args.nil? || args.strip.empty?
+      cfg = Util::ThrottleManager.get(server, 'toilet')
+      status = cfg[:enabled] ? "ENABLED" : "DISABLED"
+      m.reply "#{m.user.nick}: [TOIlet Throttle] status: #{status} | group_size: #{cfg[:group_size]} lines | line_delay: #{cfg[:line_delay]}s | group_delay: #{cfg[:group_delay]}s (use :throttle.set toilet <param> <val> to change)"
+    else
+      tokens = args.strip.split(/\s+/)
+      throttle_plugin = Throttle.allocate
+      throttle_plugin.instance_variable_set(:@bot, m.bot)
+      if tokens.length == 1 && (tokens[0] == "toggle" || tokens[0] == "on" || tokens[0] == "off")
+        throttle_plugin.cmd_toggle(m, 'toilet')
+      elsif tokens.length >= 2
+        throttle_plugin.cmd_set(m, 'toilet', tokens[0], tokens[1])
+      else
+        m.reply "#{m.user.nick}: usage: :toilet.throttle or :toilet.throttle <param> <val> (e.g. :toilet.throttle enabled false)"
+      end
+    end
   end
 end

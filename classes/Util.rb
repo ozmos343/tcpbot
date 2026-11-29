@@ -262,8 +262,11 @@ module Util
           end
         end
 
-        sql = "DELETE FROM #{@table_name} WHERE " + where_clauses.join(' AND ')
-        sql += " LIMIT 1" if limit_one
+        if limit_one
+          sql = "DELETE FROM #{@table_name} WHERE rowid IN (SELECT rowid FROM #{@table_name} WHERE #{where_clauses.join(' AND ')} LIMIT 1)"
+        else
+          sql = "DELETE FROM #{@table_name} WHERE #{where_clauses.join(' AND ')}"
+        end
         @db.execute(sql, params)
       end
       @db.changes
@@ -687,6 +690,50 @@ module Util
     end
   end
 
+  module ThrottleManager
+    DEFAULTS = {
+      group_size: 4,
+      line_delay: 0.35,
+      group_delay: 1.2,
+      enabled: true
+    }.freeze
+
+    def self.get(server, target = 'default')
+      target = target.to_s.downcase.strip
+      conf = Util.instance.getCollection("extendobot", "config")
+
+      fetch_val = ->(key, fallback) {
+        row = conf.find({ 'server' => server, 'key' => "throttle_#{target}_#{key}" }).first
+        row ||= conf.find({ 'server' => server, 'key' => "throttle_default_#{key}" }).first unless target == 'default'
+        row ? row['val'] : fallback
+      }
+
+      en_val = fetch_val.call('enabled', nil)
+      enabled = en_val.nil? ? DEFAULTS[:enabled] : (en_val.to_s != '0' && en_val.to_s.downcase != 'false')
+
+      {
+        target: target,
+        enabled: enabled,
+        group_size: [fetch_val.call('group_size', DEFAULTS[:group_size]).to_i, 1].max,
+        line_delay: [fetch_val.call('line_delay', DEFAULTS[:line_delay]).to_f, 0.0].max,
+        group_delay: [fetch_val.call('group_delay', DEFAULTS[:group_delay]).to_f, 0.0].max
+      }
+    end
+
+    def self.set(server, target, key, val)
+      target = target.to_s.downcase.strip
+      key = key.to_s.downcase.strip
+      conf = Util.instance.getCollection("extendobot", "config")
+
+      config_key = "throttle_#{target}_#{key}"
+      conf.update_one(
+        { 'server' => server, 'key' => config_key },
+        { 'val' => val.to_s },
+        upsert: true
+      )
+    end
+  end
+
   module PluginHelper
     @@commands ||= {}
 
@@ -695,7 +742,7 @@ module Util
     end
 
     # Flood-safe throttled line streamer for ANSI art and multi-line banners
-    def send_throttled_lines(m, lines, header: nil, group_size: 4, line_delay: 0.35, group_delay: 1.2)
+    def send_throttled_lines(m, lines, command_tag = 'default', header: nil, group_size: nil, line_delay: nil, group_delay: nil)
       return if lines.nil? || lines.empty?
 
       # Send header first if present
@@ -705,8 +752,21 @@ module Util
       clean_lines = clean_lines.map(&:chomp).reject { |l| l.strip.empty? }
       return if clean_lines.empty?
 
-      # If output is short (<= group_size), send immediately
-      if clean_lines.length <= group_size
+      server = (Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue 'default')
+      cfg = ThrottleManager.get(server, command_tag)
+
+      # If throttling is disabled for this command, send immediately
+      unless cfg[:enabled]
+        clean_lines.each { |line| m.reply line }
+        return
+      end
+
+      g_size = group_size || cfg[:group_size]
+      l_delay = line_delay || cfg[:line_delay]
+      g_delay = group_delay || cfg[:group_delay]
+
+      # If output is short (<= g_size), send immediately
+      if clean_lines.length <= g_size
         clean_lines.each { |line| m.reply line }
         return
       end
@@ -714,11 +774,11 @@ module Util
       # For longer outputs, engage group throttling in a background thread
       # so the bot event loop is not blocked
       Thread.new do
-        clean_lines.each_slice(group_size).with_index do |slice, group_idx|
-          sleep group_delay if group_idx > 0
+        clean_lines.each_slice(g_size).with_index do |slice, group_idx|
+          sleep g_delay if group_idx > 0 && g_delay > 0
 
           slice.each_with_index do |line, line_idx|
-            sleep line_delay if line_idx > 0
+            sleep l_delay if line_idx > 0 && l_delay > 0
             m.reply line
           end
         end
