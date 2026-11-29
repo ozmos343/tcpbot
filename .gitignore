@@ -1,0 +1,19 @@
+# Ruby & Bundler
+/.bundle/
+/vendor/bundle/
+*.gem
+
+# Configuration & Secrets
+config.json
+.env
+
+# Untracked SQLite databases & journals
+etc/extendobot.sqlite3*
+*.db
+
+# Explicitly track the art database
+!etc/art.sqlite3
+
+# Logs & temporary files
+*.log
+/tmp/

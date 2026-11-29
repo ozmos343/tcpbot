@@ -1,286 +1,712 @@
+#!/usr/bin/env ruby
+
 require 'pathname'
 require 'cinch'
-require "cinch/plugins/identify"
-require_relative "Hooks.rb"	
+require 'json'
+require 'sqlite3'
+require_relative 'Hooks.rb'
+require_relative 'Meta.rb'
 
-module Util	
-	class Util
-		require 'mongo';
-		include Mongo;
-		Mongo::Logger.logger.level = ::Logger::FATAL
-		def getExcuse 
-			if(@@excuses.count <= 0) 
-				rebuildExcuses()
-			end
-			rdx = rand(@@excuses.count)
-			excuse = @@excuses[rdx]
-			return excuse
-			#todo: get random excuse from extendobot.excuses lmao
-		end
-		def getSuccess
-			if(@@success.count <= 0) 
-				rebuildSuccess()
-			end
-			rdx = rand(@@success.count)
-			success = @@success[rdx]
-			return success
-			#todo: get random success from extendobot.success lmao
-		end
-		def addExcuse(exc) 
-			excuses = getCollection("extendobot", "excuses")
-			res = excuses.insert_one({"string" => exc})
-			if(res) 
-				rebuildExcuses()
-				return 1
-			else
-				return 0
-			end
-		end
-		def addSuccess(suc) 
-			succ = getCollection("extendobot", "success")
-			res = succ.insert_one({"string" => suc})
-			if(res) 
-				rebuildSuccess()
-				return 1
-			else
-				return 0
-			end
-		end
-		def rebuildSuccess
-			@@success = []
-			success = getCollection("extendobot","success")
-			success.find().each { |excuse|
-				@@success.push(excuse[:string])
-			}
-		end
+module Util
+  # Row wrapper allowing indifferent access (:key or 'key')
+  class IndifferentRow < Hash
+    def initialize(hash = {})
+      super()
+      hash.each { |k, v| self[k.to_s] = v }
+    end
 
-		def rebuildExcuses
-			@@excuses = [];
-			excuses = getCollection("extendobot","excuses")
-			excuses.find().each { |excuse|
-				@@excuses.push(excuse[:string])
-			}
-		end
-		def self.instance 
-			@@instance ||= new
-		end
-		def initialize	
-			@@excuses = [];
-			@@success = [];
-			@@url = "127.0.0.1:27017"
-			@@mongos = {};
-			@@mongos[:chans] = Mongo::Client.new([@@url], :database => "chans")
-			@@mongos[:extendobot] = Mongo::Client.new([@@url], :database => "extendobot")
-			@@mongos[:acl] = Mongo::Client.new([@@url], :database => "acl")
-			@@mongos[:markov] = Mongo::Client.new([@@url], :database => "markov")
-		end
-		def getDB(dbn)
-			db = @@mongos[dbn.to_sym]
-			if(db)
-				#puts "#{dbn} exists"
-				p db
-				return db
-			else
-				#puts "initializing connection to #{dbn}"
-				p @@mongos[dbn.to_sym] = Mongo::Client.new([@@url], :database => dbn)
-				return @@mongos[dbn.to_sym]
-			end
-		end
-		def getCollection(dbn,col) 
-			return self.getDB(dbn)[col.to_sym]
-		end
-		def getServers()
-			servers = Array.new()
-			col = self.getCollection("chans","servers")
-			col.find.each { |row| 
-				puts "dicks dicks dicks"
-				servers.push(row)
-			}
-			return servers
-		end
-		def hton(host)
-			col = getCollection("chans","servers")
-			name = ""
-			name = col.find({ "host" => host }).limit(1).each 
-			return name.next_values()[0]["name"];	
-		end
-		def MainLoop
-			Thread.list.each { |thr|
-				thr.join
-			}
-		end
-	end
-	class BotFamily
-		def self.instance
-                        @@instance ||= new
-                end
-                def initialize
-                        @@family = Hash.new
-			@@workers = Hash.new
-                end
-		def get(name)
-			return @@family[name]
-		end
-		def self.add(opts)
-			host = opts['host'] || nil;
-			name = opts['name'] || nil;
-			@@family[name] = Bot.new(host)
-		end
-		def add(opts)
-			host = opts['host'] || nil;
-			name = opts['name'] || nil;
-			@@family[name] = Bot.new(host)
-		end
-		def spawn(opts)
-			add(opts)
-			start(opts['name'])
-		end
-		def start(name)
-			@@workers[name] ||= Thread.new(@@family[name]) { |bot|
-				bot.start
-			}
-		end
-		def startAll() 
-			@@family.each { |k, v|
-				start(k)
-			}
-		end
-		def stop(name)
-			@@workers[name].kill
-			@@workers[name] = nil
-			@@family[name].stop
-		end
-		def stopAll()
-			@@workers.each { |k, v|
-				stop(k)
-			}
-		end
-				
-		end
-	class Bot
-		attr_accessor :bot
-		def initialize(host) 
-			@bot = Cinch::Bot.new do
-			  configure do |c|
-			    c.server   = host
-			    mong       = Util.instance
-			    conf       = mong.getCollection("extendobot","config");
-			    name = mong.hton(host)
-			    c.nick = conf.find({ 'key' => 'nick', 'server' => name }).to_a[0]["val"] 
-			    passwd = nil 
-	  		    pass = conf.find({ 'key' => 'pass', 'server' => name })
-			  
-			    if(pass.to_a[0])
-			    	passwd = pass.to_a[0]["val"]
-			    end
-			
-			    chans      = mong.getCollection("chans","channels")
-			    cList      = chans.find({'autojoin' => true, 'server' => name}).collect { |x| 
-					x['channel']			
-			    }
-			    c.channels = cList
-			    pList = Array.new
-			    Pathname.glob("./plugins/*.rb").each { |plugin|
-				puts "found plugin #{plugin}"
-					
-				load plugin		
-				puts Object.const_get(File.basename(plugin.basename,File.extname(plugin)).to_s)
-				pList.push(Object.const_get(File.basename(plugin.basename,File.extname(plugin)).to_s))
-			    }
-			    c.plugins.plugins = pList
-			    on :"477" do |m|
-				puts "477, trying again in 5..."
-				p m 				
-				Timer(5, {:shots => 4}) { m.bot.join(m.channel) }
-			    end
-			    if(passwd != nil) 
-			    		c.plugins.plugins.push(Cinch::Plugins::Identify)
-					c.plugins.options[Cinch::Plugins::Identify] = {
-						:username => c.nick,
-						:type 	=> :nickserv,
-						:password => passwd
-					}
-			     end
-		  end
-		end
+    def [](key)
+      super(key.to_s)
+    end
 
-             end
-	     def start
-		@bot.start
-	     end
-	     def stop
-		@bot.stop
-	     end
-	end
-	module PluginHelper
-		@@commands = Hash.new
-		@@levelRequired = 0
-		def commands
-			ret = Array.new	
-			@@commands.each { |k, v|
-				ret.push k
-			}
-			return ret
-		end
-				
-	end
-	module ACLHelper
-		def get_acl(m, user)
-			users = Util.instance.getCollection("acl","users")
-			name = Util.instance.hton(m.bot.config.server)
-			res = users.find({'user' => user, 'server' => name}).each.next_values()[0];
-		end
-	
-		def set_acl(m, user, level)
-			users = Util.instance.getCollection("acl","users")
-			name = Util.instance.hton(m.bot.config.server)
-			if(users.find({'user' => user, 'server' => name})) 
-				if(users.update_one({'user' => user, 'server' => name}, {'$set' => {'level' => level}}))
-					m.reply("{#user} modified with level #{level}")
-				else 
-					m.reply("#{user} couldn't be modified")
-				end
-			else
-				m.reply("#{user} not in database")
-			end
-		end
+    def []=(key, val)
+      super(key.to_s, val)
+    end
 
-		def add_acl(m, user, level)
-			users = Util.instance.getCollection("acl","users")
-			name = Util.instance.hton(m.bot.config.server)
-			if(users.find({'user' => user, 'server' => name})) 
-				m.reply("#{user} already in database")
-			else
-				if(users.insert({'user' => user, 'server' => name, 'level' => level}))
-					m.reply("#{user} added with level #{level}")
-				else
-					m.reply("#{user} could not be modified")
-				end
-			end
-		end
+    def key?(key)
+      super(key.to_s)
+    end
+  end
 
-		def rm_acl(m, user)
-			users = Util.instance.getCollection("acl","users")
-			name = Util.instance.hton(m.bot.config.server)
-			if(users.find({'user' => user, 'server' => name})) 
-				if(users.remove({'user' => user, 'server' => name}))
-					m.reply("#{user} removed}")
-				else
-					m.reply("#{user} could not be removed")
-				end
-			else
-				m.reply("#{user} not in database")			
-			end
-		end
-		
+  # Cursor class matching Mongo's cursor API for backwards compatibility with plugins
+  class SQLiteCursor
+    include Enumerable
 
-		def list_acl(m)
-			users = Util.instance.getCollection("acl","users")
-			name = Util.instance.hton(m.bot.config.server)
-			users.find({'server' => name}).each { |res|
-				m.reply(res['user'] << "@" << res["server"] << ": " << res["level"].to_s)
-			}
-		end
-	end
+    def initialize(rows = [])
+      @rows = rows.map { |r| IndifferentRow.new(r) }
+      @limit = nil
+      @skip = 0
+    end
+
+    def limit(n)
+      @limit = n.to_i if n && n.to_i > 0
+      self
+    end
+
+    def skip(n)
+      @skip = n.to_i if n && n.to_i >= 0
+      self
+    end
+
+    def sort(sort_spec)
+      # sort_spec can be {"time" => -1} or {:time => 1}
+      key, dir = sort_spec.first
+      k_str = key.to_s
+      @rows.sort! do |a, b|
+        val_a = a[k_str] || 0
+        val_b = b[k_str] || 0
+        cmp = val_a <=> val_b
+        cmp.nil? ? 0 : (dir == -1 ? -cmp : cmp)
+      end
+      self
+    end
+
+    def results
+      res = @rows
+      res = res.drop(@skip) if @skip > 0
+      res = res.take(@limit) if @limit
+      res
+    end
+
+    def each(&block)
+      results.each(&block)
+    end
+
+    def to_a
+      results
+    end
+
+    def count
+      results.length
+    end
+
+    def empty?
+      results.empty?
+    end
+
+    def [](idx)
+      results[idx]
+    end
+
+    def shift
+      results.shift
+    end
+
+    def first
+      results.first
+    end
+  end
+
+  # Emulates Mongo collection operations on an SQLite table
+  class SQLiteCollection
+    attr_reader :table_name
+
+    def initialize(db, table_name)
+      @db = db
+      @table_name = table_name.to_s
+    end
+
+    def find(filter = {})
+      filter = {} if filter.nil?
+      sql = "SELECT * FROM #{@table_name}"
+      where_clauses = []
+      params = []
+      in_memory_filters = []
+
+      filter.each do |key, val|
+        k_str = key.to_s
+        if val.is_a?(Regexp)
+          in_memory_filters << [k_str, val]
+        elsif val.nil?
+          where_clauses << "#{k_str} IS NULL"
+        else
+          # Handle boolean or primitive values
+          val = (val == true ? 1 : 0) if val.is_a?(TrueClass) || val.is_a?(FalseClass)
+          where_clauses << "#{k_str} = ?"
+          params << val
+        end
+      end
+
+      sql += " WHERE " + where_clauses.join(" AND ") unless where_clauses.empty?
+
+      begin
+        rows = @db.execute(sql, params)
+      rescue => e
+        puts "[SQLiteCollection:#{@table_name}] Query error on '#{sql}': #{e}"
+        rows = []
+      end
+
+      # Unpack special JSON columns (e.g. markov tails)
+      if @table_name == 'markov_ngrams'
+        rows.each do |r|
+          if r['tails'].is_a?(String)
+            begin
+              r['tails'] = JSON.parse(r['tails'])
+            rescue
+              r['tails'] = []
+            end
+          end
+        end
+      end
+
+      unless in_memory_filters.empty?
+        rows.select! do |row|
+          in_memory_filters.all? do |k_str, rxp|
+            row[k_str] && row[k_str].to_s.match?(rxp)
+          end
+        end
+      end
+
+      SQLiteCursor.new(rows)
+    end
+
+    def insert_one(doc)
+      insert(doc)
+    end
+
+    def insert(doc)
+      doc = doc.transform_keys(&:to_s)
+      # Special handling for markov tails if array
+      if @table_name == 'markov_ngrams' && doc['tails'].is_a?(Array)
+        doc['tails'] = JSON.generate(doc['tails'])
+      end
+
+      # Translate boolean values
+      doc.each do |k, v|
+        doc[k] = 1 if v == true
+        doc[k] = 0 if v == false
+      end
+
+      # Filter out keys that don't match table columns if table has schema
+      cols = doc.keys
+      placeholders = (['?'] * cols.length).join(', ')
+      sql = "INSERT OR REPLACE INTO #{@table_name} (#{cols.join(', ')}) VALUES (#{placeholders})"
+      begin
+        @db.execute(sql, doc.values)
+        true
+      rescue => e
+        puts "[SQLiteCollection:#{@table_name}] Insert error: #{e}"
+        false
+      end
+    end
+
+    def update_one(filter, update, options = {})
+      filter = filter.transform_keys(&:to_s)
+      upsert = options[:upsert] || options['upsert']
+
+      # Markovian special upsert case with $push
+      if @table_name == 'markov_ngrams' && update['$push']
+        head = filter['head']
+        new_tails = update['$push'][:tails] || update['$push']['tails']
+        new_tails = new_tails[:$each] || new_tails['$each'] if new_tails.is_a?(Hash)
+        new_tails = [new_tails] unless new_tails.is_a?(Array)
+
+        existing = @db.get_first_row("SELECT tails FROM markov_ngrams WHERE head = ?", head)
+        if existing
+          tails = JSON.parse(existing['tails'] || '[]') rescue []
+          tails.concat(new_tails)
+          @db.execute("UPDATE markov_ngrams SET tails = ? WHERE head = ?", JSON.generate(tails), head)
+        else
+          @db.execute("INSERT INTO markov_ngrams (head, tails) VALUES (?, ?)", head, JSON.generate(new_tails))
+        end
+        return true
+      end
+
+      # General $set updates
+      set_fields = update['$set'] || update
+      set_fields = set_fields.transform_keys(&:to_s)
+
+      set_clauses = set_fields.keys.map { |k| "#{k} = ?" }.join(', ')
+      where_clauses = filter.keys.map { |k| "#{k} = ?" }.join(' AND ')
+      params = set_fields.values + filter.values
+
+      sql = "UPDATE #{@table_name} SET #{set_clauses} WHERE #{where_clauses}"
+      res = @db.execute(sql, params)
+      if @db.changes == 0 && upsert
+        insert(filter.merge(set_fields))
+      end
+      true
+    end
+
+    def delete_one(filter = {})
+      delete_many(filter, limit_one: true)
+    end
+
+    def delete_many(filter = {}, limit_one: false)
+      filter = filter.transform_keys(&:to_s)
+      if filter.empty?
+        @db.execute("DELETE FROM #{@table_name}")
+      else
+        where_clauses = []
+        params = []
+        filter.each do |k, v|
+          if v.is_a?(Regexp)
+            # Find matching ids first
+            matched = find(filter).to_a
+            return 0 if matched.empty?
+            matched = [matched.first] if limit_one
+            ids = matched.map { |r| r['id'] }.compact
+            return 0 if ids.empty?
+            placeholders = (['?'] * ids.length).join(', ')
+            @db.execute("DELETE FROM #{@table_name} WHERE id IN (#{placeholders})", ids)
+            return @db.changes
+          elsif v.nil?
+            where_clauses << "#{k} IS NULL"
+          else
+            where_clauses << "#{k} = ?"
+            params << v
+          end
+        end
+
+        sql = "DELETE FROM #{@table_name} WHERE " + where_clauses.join(' AND ')
+        sql += " LIMIT 1" if limit_one
+        @db.execute(sql, params)
+      end
+      @db.changes
+    end
+
+    def count
+      row = @db.get_first_row("SELECT COUNT(*) AS cnt FROM #{@table_name}")
+      row ? row['cnt'].to_i : 0
+    end
+  end
+
+  class Util
+    attr_reader :db
+
+    def self.pb
+      @pb ||= Pastebinrb::Pastebin.new 'ce1ac130ad6810a535f893df0647b6c9' rescue nil
+      @pb
+    end
+
+    def self.instance
+      @@instance ||= new
+    end
+
+    def initialize
+      @@excuses = []
+      @@success = []
+      @db_path = File.expand_path("../etc/extendobot.sqlite3", __dir__)
+      @collections = {}
+      @db = SQLite3::Database.new(@db_path, results_as_hash: true)
+      @db.busy_timeout = 5000
+      init_schema
+      rebuildExcuses
+      rebuildSuccess
+    end
+
+    def init_schema
+      @db.execute_batch <<-SQL
+        CREATE TABLE IF NOT EXISTS servers (
+          name TEXT PRIMARY KEY,
+          host TEXT NOT NULL,
+          port INTEGER DEFAULT 6667,
+          ssl INTEGER DEFAULT 0,
+          autoconnect INTEGER DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS channels (
+          server TEXT NOT NULL,
+          channel TEXT NOT NULL,
+          autojoin INTEGER DEFAULT 1,
+          PRIMARY KEY (server, channel)
+        );
+
+        CREATE TABLE IF NOT EXISTS config (
+          server TEXT NOT NULL,
+          key TEXT NOT NULL,
+          val TEXT NOT NULL,
+          PRIMARY KEY (server, key)
+        );
+
+        CREATE TABLE IF NOT EXISTS acl (
+          server TEXT NOT NULL,
+          user TEXT NOT NULL,
+          level TEXT NOT NULL,
+          PRIMARY KEY (server, user)
+        );
+
+        CREATE TABLE IF NOT EXISTS votes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          server TEXT NOT NULL,
+          user TEXT NOT NULL,
+          voter TEXT NOT NULL,
+          value INTEGER NOT NULL,
+          created_at INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS urls (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          server TEXT NOT NULL,
+          channel TEXT NOT NULL,
+          user TEXT,
+          url TEXT NOT NULL,
+          time INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          server TEXT NOT NULL,
+          channel TEXT NOT NULL,
+          user TEXT NOT NULL,
+          text TEXT NOT NULL,
+          time INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS reminders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          server TEXT NOT NULL,
+          channel TEXT,
+          user TEXT NOT NULL,
+          timestamp INTEGER NOT NULL,
+          content TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS markov_ngrams (
+          head TEXT PRIMARY KEY,
+          tails TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS excuses (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          string TEXT UNIQUE NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS success (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          string TEXT UNIQUE NOT NULL
+        );
+      SQL
+
+      # Seed default excuses if empty
+      exc_cnt = @db.get_first_row("SELECT COUNT(*) AS cnt FROM excuses")['cnt']
+      if exc_cnt.to_i == 0
+        default_excuses = [
+          "brain went AFK",
+          "something broke in the matrix",
+          "cosmic ray flipped a bit",
+          "segmentation fault (core dumped)",
+          "keyboard not found, press F1 to continue",
+          "insufficient mana",
+          "error 418: I'm a teapot",
+          "system took an arrow to the knee",
+          "cat walked across the server rack",
+          "out of coffee, halting all operations"
+        ]
+        default_excuses.each do |e|
+          @db.execute("INSERT OR IGNORE INTO excuses (string) VALUES (?)", e)
+        end
+      end
+
+      # Seed default success phrases if empty
+      succ_cnt = @db.get_first_row("SELECT COUNT(*) AS cnt FROM success")['cnt']
+      if succ_cnt.to_i == 0
+        default_success = [
+          "mission accomplished!",
+          "easy peasy lemon squeezy",
+          "done and dusted",
+          "boom, shakalaka!",
+          "smooth like butter",
+          "flawless victory",
+          "hacker mode engaged successfully"
+        ]
+        default_success.each do |s|
+          @db.execute("INSERT OR IGNORE INTO success (string) VALUES (?)", s)
+        end
+      end
+    end
+
+    # Translates old Mongo collection requests (e.g. ("acl","users")) to SQLite tables
+    def getCollection(dbn, col)
+      table = col.to_s
+      table = 'acl' if dbn.to_s == 'acl' && col.to_s == 'users'
+      table = 'markov_ngrams' if col.to_s == 'ngrams'
+      @collections[table] ||= SQLiteCollection.new(@db, table)
+    end
+
+    def getExcuse
+      rebuildExcuses if @@excuses.empty?
+      @@excuses.sample || "an unknown cosmic mystery occurred"
+    end
+
+    def getSuccess
+      rebuildSuccess if @@success.empty?
+      @@success.sample || "operation succeeded!"
+    end
+
+    def addExcuse(exc)
+      res = @db.execute("INSERT OR IGNORE INTO excuses (string) VALUES (?)", exc)
+      rebuildExcuses
+      1
+    rescue => e
+      0
+    end
+
+    def addSuccess(suc)
+      res = @db.execute("INSERT OR IGNORE INTO success (string) VALUES (?)", suc)
+      rebuildSuccess
+      1
+    rescue => e
+      0
+    end
+
+    def rebuildSuccess
+      @@success = @db.execute("SELECT string FROM success").map { |r| r['string'] }
+    end
+
+    def rebuildExcuses
+      @@excuses = @db.execute("SELECT string FROM excuses").map { |r| r['string'] }
+    end
+
+    def addautojoin(server, chan)
+      server = hton(server) unless server.is_a?(String)
+      @db.execute("INSERT OR REPLACE INTO channels (server, channel, autojoin) VALUES (?, ?, 1)", server, chan)
+    end
+
+    def getServers
+      @db.execute("SELECT * FROM servers")
+    end
+
+    def hton(host)
+      if !host.is_a?(String)
+        host = "#{host.config.server}:#{host.config.port}"
+      end
+      # Match by host or name directly
+      row = @db.get_first_row("SELECT name FROM servers WHERE host = ? OR host LIKE ? OR name = ? LIMIT 1", host, "#{host}:%", host)
+      row ? row['name'] : host
+    end
+
+    def MainLoop
+      Thread.list.reject { |t| t == Thread.current }.each(&:join)
+    end
+  end
+
+  class BotFamily
+    def self.instance
+      @@instance ||= new
+    end
+
+    def initialize
+      @@family = {}
+      @@workers = {}
+    end
+
+    def get(name)
+      @@family[name]
+    end
+
+    def self.add(opts)
+      instance.add(opts)
+    end
+
+    def add(opts)
+      host = opts['host']
+      name = opts['name']
+      @@family[name] = Bot.new(opts)
+    end
+
+    def spawn(opts)
+      add(opts)
+      start(opts['name'])
+    end
+
+    def start(name)
+      @@workers[name] ||= Thread.new(@@family[name]) do |bot|
+        bot.start
+      end
+    end
+
+    def startAll
+      @@family.each_key { |name| start(name) }
+    end
+
+    def stop(name)
+      @@workers[name]&.kill
+      @@workers[name] = nil
+      @@family[name]&.stop
+    end
+
+    def stopAll
+      @@workers.each_key { |name| stop(name) }
+    end
+  end
+
+  class Bot
+    attr_accessor :bot
+
+    def initialize(opts)
+      host = opts['host']
+      serv_name = opts['name']
+
+      @bot = Cinch::Bot.new do
+        configure do |c|
+          hostname, port = host.split(/:/)
+          port = port ? port.to_i : (opts['port'] ? opts['port'].to_i : 6667)
+          use_ssl = opts['ssl'].to_i == 1 || port == 6697
+
+          c.server   = hostname
+          c.port     = port
+          c.ssl.use  = use_ssl
+
+          puts "[Bot:#{serv_name}] Connecting to #{hostname}:#{port} (SSL: #{c.ssl.use})"
+
+          util = Util.instance
+          conf = util.getCollection("extendobot", "config")
+          name = serv_name || util.hton(host)
+
+          c.server_queue_size = 4096
+          c.messages_per_second = 512
+
+          nick_row = conf.find({ 'key' => 'nick', 'server' => name }).first
+          nickname = nick_row ? nick_row['val'] : 'extendobot'
+          c.user = "extendobot"
+          c.nick = nickname
+          c.realname = "Extendobot (SQLite edition)"
+
+          pass_row = conf.find({ 'key' => 'pass', 'server' => name }).first
+          passwd = pass_row ? pass_row['val'] : nil
+
+          if passwd
+            c.sasl.username = c.nick
+            c.sasl.password = passwd
+          end
+
+          chans = util.getCollection("chans", "channels")
+          cList = chans.find({ 'autojoin' => 1, 'server' => name }).map { |x| x['channel'] }
+          c.channels = cList
+
+          pList = []
+          plugins_dir = File.expand_path("../plugins", __dir__)
+          Pathname.glob("#{plugins_dir}/*.rb").each do |plugin_path|
+            base = File.basename(plugin_path, '.rb')
+            begin
+              load plugin_path
+              if Object.const_defined?(base)
+                pList.push(Object.const_get(base))
+                puts "[Bot:#{serv_name}] Loaded plugin: #{base}"
+              end
+            rescue => e
+              puts "[Bot:#{serv_name}] Failed to load plugin #{base}: #{e}"
+            end
+          end
+          c.plugins.plugins = pList
+
+          on :"477" do |m|
+            puts "[Bot:#{serv_name}] Received 477 (need auth), retrying in 5..."
+            Timer(5, shots: 4) { m.bot.join(m.channel) }
+          end
+
+          on :connect do |m|
+            m.bot.set_mode("+B") rescue nil
+          end
+        end
+      end
+    end
+
+    def start
+      @bot.start
+    end
+
+    def stop
+      @bot.stop
+    end
+  end
+
+  module PasteMaker
+    def paste(post, title = nil, language = nil)
+      title ||= ""
+      content = "#{title}\n#{post}"
+      begin
+        uri = URI('http://sprunge.us')
+        res = Net::HTTP.post_form(uri, 'sprunge' => content)
+        if res.is_a?(Net::HTTPSuccess)
+          return res.body.strip
+        end
+      rescue => e
+        puts "[PasteMaker] Sprunge paste failed: #{e}"
+      end
+      nil
+    end
+  end
+
+  module PluginHelper
+    @@commands = {}
+
+    def commands
+      @@commands.keys
+    end
+  end
+
+  module ACLHelper
+    def get_acl(m, user)
+      users = Util.instance.getCollection("acl", "users")
+      name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+      res = users.find({ 'user' => user, 'server' => name }).first
+      res ? res['level'] : 0
+    end
+
+    def set_acl(m, user, level)
+      users = Util.instance.getCollection("acl", "users")
+      name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+      response = "#{m.user.nick}: "
+      existing = users.find({ 'user' => user, 'server' => name }).first
+      if existing
+        if users.update_one({ 'user' => user, 'server' => name }, { 'level' => level.to_s })
+          response << "#{user} modified with level #{level}"
+        else
+          response << "#{user} couldn't be modified"
+        end
+      else
+        response << "#{user} not in database"
+      end
+      m.reply(response)
+    end
+
+    def add_acl(m, user, level)
+      users = Util.instance.getCollection("acl", "users")
+      name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+      response = "#{m.user.nick}: "
+      existing = users.find({ 'user' => user, 'server' => name }).first
+      if existing
+        response << "#{user} already in database"
+      else
+        if users.insert({ 'user' => user, 'server' => name, 'level' => level.to_s })
+          response << "#{user} added with level #{level}"
+        else
+          response << "#{user} could not be added"
+        end
+      end
+      m.reply(response)
+    end
+
+    def rm_acl(m, user)
+      users = Util.instance.getCollection("acl", "users")
+      name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+      response = "#{m.user.nick}: "
+      existing = users.find({ 'user' => user, 'server' => name }).first
+      if existing
+        if users.delete_one({ 'user' => user, 'server' => name }) > 0
+          response << "#{user} removed"
+        else
+          response << "#{user} could not be removed"
+        end
+      else
+        response << "#{user} not in database"
+      end
+      m.reply(response)
+    end
+
+    def list_acl(m)
+      users = Util.instance.getCollection("acl", "users")
+      name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+      entries = users.find({ 'server' => name }).to_a
+      if entries.empty?
+        m.reply("#{m.user.nick}: no ACL entries for #{name}")
+      else
+        entries.each do |res|
+          m.reply("#{res['user']}@#{res['server']}: #{res['level']}")
+        end
+      end
+    end
+  end
 end
-
