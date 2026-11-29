@@ -9,6 +9,7 @@ require_relative '../classes/Util.rb'
 require_relative '../classes/CloudInference.rb'
 require_relative '../classes/TokenLedger.rb'
 require_relative '../classes/SessionManager.rb'
+require_relative '../classes/ToolManager.rb'
 
 # Multi-provider AI assistant interface supporting local Ollama and cloud APIs:
 # - OpenRouter, Google AI Studio (Gemini), Groq, Cerebras, Mistral, NVIDIA NIM, Cohere, Cloudflare
@@ -32,7 +33,7 @@ class Ollama
     ai ai! ai.boost ai.provider ai.providers ai.models ai.setmodel ai.boost.set
     ai.usage ai.quota ai.drain ai.resume ai.key ai.keys ai.pull ai.pull.status
     ai.query ai.system ai.context ai.context.summarize ai.context.limit ai.context.tokens ai.clear
-    ai.session ai.sessions ai.thinking ai.thought
+    ai.session ai.sessions ai.thinking ai.thought ai.tools ai.sandbox
   }
   @@commands["ai"] = ":ai <prompt> - ask the AI model (maintains context with user attribution)"
   @@commands["ai!"] = ":ai! <prompt> - (alias: :ai.boost) hotswap into high-power cloud inference for this turn"
@@ -41,6 +42,8 @@ class Ollama
   @@commands["ai.session"] = ":ai.session [switch <name>|channel <name>|shared|list|new <name>|fork <new>|clear|model <name>] - multi-session context manager"
   @@commands["ai.sessions"] = ":ai.sessions - list all active sessions in the current channel/PM"
   @@commands["ai.thinking"] = ":ai.thinking [on|off|summary|paste] - inspect or configure display of reasoning/thinking traces"
+  @@commands["ai.tools"] = ":ai.tools [on|off|list] - view or configure AI function calling / tool execution"
+  @@commands["ai.sandbox"] = ":ai.sandbox [info|reset] - inspect or manage the MarkusOS conceptual Linux sandbox"
   @@commands["ai.provider"] = ":ai.provider [<name>] - show active provider or switch provider (e.g. ollama, openrouter, groq, gemini)"
   @@commands["ai.providers"] = ":ai.providers - list all supported AI providers, ready status, and documentation"
   @@commands["ai.models"] = ":ai.models [<provider>|regex] - (ACL >= 10) list available/recommended models"
@@ -73,6 +76,8 @@ class Ollama
   match(/ai\.sessions$/, method: :cmd_session_list)
   match(/ai\.thinking(?:\s+(.+))?$/, method: :cmd_thinking)
   match(/ai\.thought(?:\s+(.+))?$/, method: :cmd_thinking)
+  match(/ai\.tools(?:\s+(.+))?$/, method: :cmd_tools)
+  match(/ai\.sandbox(?:\s+(.+))?$/, method: :cmd_sandbox)
 
   match(/ai\.provider(?:\s+([a-zA-Z0-9_\-]+))?$/, method: :cmd_provider)
   match(/ai\.providers$/, method: :cmd_providers)
@@ -241,11 +246,16 @@ class Ollama
       messages += history_messages
       messages << { role: "user", content: user_turn }
 
+      # Check available tools for function calling
+      tools_active = ToolManager.instance.tools_enabled?(server, target, sess_name)
+      active_tools = tools_active ? ToolManager.instance.active_tool_definitions(server, target) : nil
+
       # Execute inference through CloudInference dispatcher (records tokens to TokenLedger)
       success, answer, meta = CloudInference.instance.chat(
         provider,
         model,
         messages,
+        tools: active_tools,
         server: server,
         channel: target_display,
         user: m.user.nick
@@ -259,6 +269,7 @@ class Ollama
           'ollama',
           fb_model,
           messages,
+          tools: active_tools,
           server: server,
           channel: target_display,
           user: m.user.nick
@@ -270,6 +281,58 @@ class Ollama
           success = true
           model = fb_model
         end
+      end
+
+      # Multi-turn tool execution loop if model requested tool calls
+      max_tool_rounds = 5
+      tool_round = 0
+      while meta && meta[:tool_calls] && !meta[:tool_calls].empty? && tool_round < max_tool_rounds
+        tool_round += 1
+        calls = meta[:tool_calls]
+
+        # Record assistant tool call turn in working context
+        messages << {
+          role: "assistant",
+          content: answer.to_s,
+          tool_calls: calls
+        }
+
+        calls.each do |call|
+          fn = call['function'] || {}
+          fn_name = fn['name'].to_s.strip
+          raw_args = fn['arguments'] || "{}"
+          fn_args = JSON.parse(raw_args) rescue { 'command' => raw_args }
+
+          preview = format_tool_preview(fn_name, fn_args)
+          m.reply("\x0314🔧 [tool: #{fn_name}(#{preview})]\x0F")
+
+          tool_res = ToolManager.instance.execute(
+            fn_name,
+            fn_args,
+            { server: server, channel: target_display, user: m.user.nick, session: sess_name }
+          )
+
+          call_id = call['id'] || "call_#{tool_round}_#{rand(1000..9999)}"
+          messages << {
+            role: "tool",
+            tool_call_id: call_id,
+            name: fn_name,
+            content: tool_res.to_s
+          }
+        end
+
+        # Re-invoke model with tool execution results
+        success, answer, meta = CloudInference.instance.chat(
+          provider,
+          model,
+          messages,
+          tools: active_tools,
+          server: server,
+          channel: target_display,
+          user: m.user.nick
+        )
+
+        break unless success
       end
 
       if !success || answer.nil? || answer.strip.empty?
@@ -1303,6 +1366,71 @@ class Ollama
       m.reply("#{m.user.nick}: thinking display mode for #{target_name} set to '#{mode}'.")
     else
       m.reply("#{m.user.nick}: invalid thinking mode '#{mode}'. Valid options: on, off, summary, paste.")
+    end
+  end
+
+  # Configure or inspect AI tool execution
+  def cmd_tools(m, arg = nil)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    target_name = m.channel ? m.channel.name : m.user.nick
+    arg = arg.to_s.strip.downcase
+
+    case arg
+    when 'on', 'enable', 'true'
+      ToolManager.instance.set_tools_enabled(server, target, true)
+      m.reply("#{m.user.nick}: AI tool calling enabled for #{target_name}.")
+    when 'off', 'disable', 'false'
+      ToolManager.instance.set_tools_enabled(server, target, false)
+      m.reply("#{m.user.nick}: AI tool calling disabled for #{target_name}.")
+    when 'list'
+      tools = ToolManager.instance.list_tools
+      lines = tools.map { |t| "#{t[:name]}: #{t[:description]}" }
+      m.reply("#{m.user.nick}: Registered AI tools: " + lines.join(" | "))
+    else
+      enabled = ToolManager.instance.tools_enabled?(server, target)
+      status_str = enabled ? "enabled" : "disabled"
+      tool_names = ToolManager.instance.tools.keys.join(', ')
+      m.reply("#{m.user.nick}: AI tool execution is #{status_str} for #{target_name}. Active tools: #{tool_names} (Usage: :ai.tools on|off|list)")
+    end
+  end
+
+  # Inspect or reset MarkusOS conceptual Linux sandbox
+  def cmd_sandbox(m, arg = nil)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    arg = arg.to_s.strip.downcase
+
+    case arg
+    when 'reset', 'wipe'
+      @@levelRequired = 50
+      unless aclcheck(m)
+        m.reply("#{m.user.nick}: access denied (level 50+ required to reset sandbox)")
+        return
+      end
+      Util::Sandbox.reset!
+      m.reply("#{m.user.nick}: sandbox filesystem reset to clean MarkusOS template.")
+    else
+      stats = Util::Sandbox.stats
+      m.reply("#{m.user.nick}: [MarkusOS Linux Sandbox] Files: #{stats[:files]} (#{stats[:size_kb]} KB) | Home: #{stats[:home]} | Root: #{stats[:root]}")
+      m.reply("#{m.user.nick}: System environment: bash, python3, ruby, curl, jq, sed, awk, git | Reset: :ai.sandbox reset")
+    end
+  end
+
+  def format_tool_preview(name, args)
+    case name.to_s
+    when 'bash'
+      cmd = (args['command'] || args[:command]).to_s.strip
+      cmd.length > 50 ? "#{cmd[0..47]}..." : cmd
+    when 'web_fetch'
+      url = (args['url'] || args[:url]).to_s.strip
+      url.length > 50 ? "#{url[0..47]}..." : url
+    when 'file_ops'
+      act = args['action'] || args[:action]
+      path = args['path'] || args[:path]
+      "#{act} #{path}"
+    else
+      val = args.values.first.to_s
+      val.length > 40 ? "#{val[0..37]}..." : val
     end
   end
 

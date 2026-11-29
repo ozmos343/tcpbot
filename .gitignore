@@ -17,6 +17,8 @@ etc/extendobot.sqlite3*
 # Logs & temporary files
 *.log
 /tmp/
+/sandbox/
+/var/
 
 # YARD documentation cache and generated site
 /.yardoc/

@@ -419,6 +419,7 @@ class CloudInference
         num_predict: options[:max_tokens] || 384
       }
     }
+    payload[:tools] = options[:tools] if options[:tools] && !options[:tools].empty?
 
     begin
       uri = URI(url)
@@ -434,10 +435,12 @@ class CloudInference
         data = JSON.parse(res.body)
         raw_content = data.dig('message', 'content')
         raw_thought = data.dig('message', 'thinking') || data.dig('message', 'reasoning')
+        tool_calls = data.dig('message', 'tool_calls')
         content, thought = extract_thinking(raw_content, raw_thought)
-        if (!content.empty?) || (thought && !thought.empty?)
+        if (!content.empty?) || (thought && !thought.empty?) || (tool_calls && !tool_calls.empty?)
           meta = { provider: 'ollama', model: model }
           meta[:thinking] = thought if thought
+          meta[:tool_calls] = tool_calls if tool_calls
           return [true, content, meta]
         end
       end
@@ -506,12 +509,22 @@ class CloudInference
     key = get_key(prov_id)
     return [false, "missing API key for #{spec[:name]}", {}] if key.nil? || key.empty?
 
-    # Standardize messages format
+    # Standardize messages format (including tool calls and tool responses)
     formatted_messages = messages.map do |m|
-      {
-        role: (m[:role] || m['role']).to_s,
-        content: (m[:content] || m['content']).to_s
-      }
+      msg = { role: (m[:role] || m['role']).to_s }
+      content = m[:content] || m['content']
+      msg[:content] = content.to_s unless content.nil? && (m[:tool_calls] || m['tool_calls'])
+
+      tc = m[:tool_calls] || m['tool_calls']
+      msg[:tool_calls] = tc if tc
+
+      tcid = m[:tool_call_id] || m['tool_call_id']
+      msg[:tool_call_id] = tcid.to_s if tcid
+
+      tname = m[:name] || m['name']
+      msg[:name] = tname.to_s if tname
+
+      msg
     end
 
     payload = {
@@ -520,6 +533,11 @@ class CloudInference
       temperature: options[:temperature] || 0.7,
       max_tokens: options[:max_tokens] || 512
     }
+
+    if options[:tools] && !options[:tools].empty?
+      payload[:tools] = options[:tools]
+      payload[:tool_choice] = options[:tool_choice] || 'auto'
+    end
 
     uri = URI(endpoint)
     begin
@@ -545,12 +563,14 @@ class CloudInference
         msg_obj = data.dig('choices', 0, 'message') || {}
         raw_content = msg_obj['content']
         raw_thought = msg_obj['reasoning_content'] || msg_obj['reasoning'] || data.dig('choices', 0, 'reasoning')
+        tool_calls = msg_obj['tool_calls']
         content, thought = extract_thinking(raw_content, raw_thought)
 
-        if (!content.empty?) || (thought && !thought.empty?)
+        if (!content.empty?) || (thought && !thought.empty?) || (tool_calls && !tool_calls.empty?)
           usage = data['usage'] || {}
           meta = { provider: prov_id, model: model, usage: usage }
           meta[:thinking] = thought if thought
+          meta[:tool_calls] = tool_calls if tool_calls
           return [true, content, meta]
         else
           return [false, "#{spec[:name]} returned empty content", {}]
