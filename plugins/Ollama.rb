@@ -143,6 +143,9 @@ class Ollama
     @context_mutex = Mutex.new
     @default_context_limit = 32
     @default_token_limit = 65535
+
+    @spec_path = File.expand_path('../etc/MARKUS_SYSTEM_SPEC.md', __dir__)
+    @cloud_system_prompt = File.exist?(@spec_path) ? File.read(@spec_path).strip : @system_prompt
   end
 
   # Standard user query using active provider and model.
@@ -201,7 +204,7 @@ class Ollama
       model = rot_mod
     end
 
-    system_text = session[:system_prompt] || get_system_prompt(server)
+    system_text = session[:system_prompt] || get_system_prompt(server, provider)
     max_msgs = get_context_limit(server, target)
     max_toks = get_token_limit(server, target)
 
@@ -648,7 +651,8 @@ class Ollama
     sess_name = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
     sess = SessionManager.instance.get_or_create(server, target, sess_name)
 
-    system_text = sess[:system_prompt] || get_system_prompt(server)
+    sess_prov = sess[:provider] || get_active_provider(server)
+    system_text = sess[:system_prompt] || get_system_prompt(server, sess_prov)
     max_msgs = get_context_limit(server, target)
     max_toks = get_token_limit(server, target)
 
@@ -1119,10 +1123,16 @@ class Ollama
     ['ollama', @default_model]
   end
 
-  def get_system_prompt(server)
+  def get_system_prompt(server, provider = 'ollama')
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => 'ollama_system' }).first
-    row ? row['val'] : @system_prompt
+    return row['val'] if row
+
+    if provider.to_s.downcase != 'ollama' && @cloud_system_prompt
+      @cloud_system_prompt
+    else
+      @system_prompt
+    end
   end
 
   def get_context_limit(server, target)
@@ -1164,7 +1174,8 @@ class Ollama
       chan_sess = SessionManager.instance.channel_session(server, target)
       active_name = user_sess || chan_sess
       sess = SessionManager.instance.get_or_create(server, target, active_name)
-      system_text = sess[:system_prompt] || get_system_prompt(server)
+      sess_prov = sess[:provider] || get_active_provider(server)
+    system_text = sess[:system_prompt] || get_system_prompt(server, sess_prov)
       est_tok = context_tokens({ messages: sess[:messages], summary: sess[:summary] }, system_text)
       mode = SessionManager.instance.thinking_mode(server, target, active_name)
       prov = sess[:provider] || get_active_provider(server)
