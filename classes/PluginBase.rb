@@ -4,15 +4,22 @@ require 'cinch'
 require_relative 'Util'
 require_relative 'Hooks'
 
-# PluginBase: Standard base class for [0] IRC plugins
+# Standard base class for [0] IRC plugins.
 #
-# Provides:
-# - Automatic Cinch::Plugin setup with standard ':' command prefix
-# - Declarative command & subcommand registration (automatic @clist and @@commands)
-# - Integrated NickServ ACL checking and rejection handling
-# - Convenient database access (MongoDB-like SQLite collection API)
-# - Safe async execution (background threads with error trapping & excuses)
-# - Smart output helpers (auto-pastebin overflow, flood throttling)
+# Inherit from `PluginBase` to build clean, low-friction plugins with declarative
+# command registration, automatic NickServ ACL gating, SQLite persistence,
+# non-blocking async operations, and flood-safe reply streaming.
+#
+# @example Defining a simple plugin
+#   class PingPong < PluginBase
+#     cmd "ping", desc: ":ping - replies with pong"
+#
+#     def ping(m)
+#       m.reply "pong"
+#     end
+#   end
+#
+# @author [0] Core Team
 class PluginBase
   include Cinch::Plugin
   include Util::PluginHelper
@@ -22,6 +29,10 @@ class PluginBase
   set :prefix, /^:/
 
   class << self
+    # Hook called when PluginBase is subclassed. Ensures Cinch::Plugin
+    # modules, prefix settings, and command registries are correctly isolated.
+    #
+    # @param subclass [Class] The child plugin class
     def inherited(subclass)
       super
       subclass.class_eval do
@@ -34,13 +45,24 @@ class PluginBase
       end
     end
 
-    # Declarative command registration
+    # Declarative command registration.
+    # Automatically registers Cinch matchers, adds entry to `@@commands` for `:help`
+    # and `:commands`, and optionally gates execution by NickServ ACL level.
     #
-    # Usage:
-    #   cmd "ping", desc: "health check", method: :ping
-    #   cmd "echo <text>", desc: "echo text back to user", method: :echo
-    #   cmd "ban <user>", desc: "ban a user", acl: 100, method: :ban
-    #   cmd /custom\s+(\d+)/, name: "custom", desc: "custom regex handler", method: :custom
+    # @param pattern_or_str [String, Regexp] The command string (e.g. `"echo <text>"`) or custom Regexp
+    # @param desc [String, nil] Description text shown in `:help` and `:commands`
+    # @param method [Symbol, nil] The method to invoke (defaults to sanitized command name)
+    # @param name [String, nil] Explicit command name for the help index
+    # @param acl [Integer] Minimum NickServ ACL level required (0 = public, 50 = mod, 100 = admin)
+    #
+    # @example Simple command
+    #   cmd "ping", desc: ":ping - health check", method: :ping
+    #
+    # @example Command with arguments
+    #   cmd "echo <text>", desc: ":echo <text> - repeat text", method: :echo
+    #
+    # @example Protected admin command
+    #   cmd "kick <user>", desc: ":kick <user> - kick user", acl: 50, method: :kick
     def cmd(pattern_or_str, desc: nil, method: nil, name: nil, acl: 0)
       @clist ||= []
       Util::PluginHelper.class_variable_get(:@@commands) rescue Util::PluginHelper.class_variable_set(:@@commands, {})
@@ -90,12 +112,17 @@ class PluginBase
       end
     end
 
-    # Declarative subcommand registration
+    # Declarative subcommand registration under a top-level namespace.
     #
-    # Usage:
-    #   subcmd "todo", "add <item>", desc: "add todo item", method: :add_todo
-    #   subcmd "todo", "list", desc: "list your todo items", method: :list_todos
-    #   subcmd "todo", "clear", desc: "clear todo items", acl: 50, method: :clear_todos
+    # @param root [String] Top-level namespace root (e.g. `"todo"` or `"art"`)
+    # @param sub_pattern [String] Subcommand pattern (e.g. `"add <item>"` or `"list"`)
+    # @param desc [String, nil] Description shown in `:help` and `:commands`
+    # @param method [Symbol, nil] Target handler method
+    # @param acl [Integer] Minimum NickServ ACL level required
+    #
+    # @example Registering subcommands
+    #   subcmd "todo", "add <item>", desc: ":todo.add <item> - add item", method: :add_todo
+    #   subcmd "todo", "list", desc: ":todo.list - view items", method: :list_todos
     def subcmd(root, sub_pattern, desc: nil, method: nil, acl: 0)
       clean_root = root.to_s.sub(/^:/, '')
       clean_sub = sub_pattern.to_s.strip.sub(/^:/, '')
@@ -116,27 +143,48 @@ class PluginBase
 
   # --- INSTANCE HELPERS ---
 
-  # Access SQLite table with Mongo-like API (find, insert_one, update_one, delete_one)
+  # Access SQLite table using Mongo-like document collection API.
+  #
+  # @param table [String, Symbol] The table / collection name
+  # @param db_name [String] Database namespace (defaults to `"extendobot"`)
+  # @return [Util::SQLiteCollection] Collection wrapper providing find, insert_one, update_one, delete_one
+  #
+  # @example Querying a collection
+  #   reminders = db("reminders").find({ "user" => m.user.nick }).to_a
   def db(table, db_name = "extendobot")
     Util::Util.instance.getCollection(db_name, table.to_s)
   end
 
-  # Normalized server key (e.g. "ircd.chat:6697" -> "ircd_chat_6697")
+  # Returns normalized server key (e.g. "ircd.chat:6697" -> "ircd_chat_6697").
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [String] Normalized database-safe server key
   def server_id(m)
     Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue (m.bot.config.server || "default")
   end
 
-  # Channel name (if message was sent in channel) or user nick (if sent via PM)
+  # Returns destination channel name (if message originated in channel) or user nick (if via PM).
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [String] Channel name (e.g. `"#tcpdirect"`) or sender's nickname
   def target_name(m)
     m.channel ? m.channel.name : m.user.nick
   end
 
-  # Channel or PM recipient for replies
+  # Returns target recipient object suitable for direct replies or messages.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [Cinch::Channel, Cinch::User] Target channel or user
   def target_recipient(m)
     m.channel || m.user
   end
 
-  # Verify ACL level against NickServ authenticated account
+  # Validates whether the sender is authenticated with NickServ and has sufficient ACL level.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param required_level [Integer] Required permission level (0-9001)
+  # @param silent [Boolean] If true, suppresses automatic denial reply to IRC
+  # @return [Boolean] True if access granted, false otherwise
   def check_acl!(m, required_level = 0, silent: false)
     return true if required_level <= 0
 
@@ -148,7 +196,12 @@ class PluginBase
     passed
   end
 
-  # Asynchronous background execution (prevents blocking IRC event loop)
+  # Executes a block asynchronously in a background thread to prevent blocking IRC event loop.
+  # Automatically traps unhandled exceptions, logs backtraces, and replies with a randomized excuse.
+  #
+  # @param m [Cinch::Message, nil] Optional message context for error notifications
+  # @yield Block of code to execute in background
+  # @return [Thread] The spawned background thread
   def async(m = nil, &block)
     Thread.new do
       begin
@@ -163,7 +216,13 @@ class PluginBase
     end
   end
 
-  # Send short response inline, or upload to pastebin/sprunge if output exceeds max_lines
+  # Sends short text directly to IRC, or automatically uploads to pastebin if output exceeds threshold.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param lines [Array<String>, String] Output lines to deliver
+  # @param max_lines [Integer] Maximum lines to print inline (default: 4)
+  # @param title [String, nil] Title for pastebin upload
+  # @return [void]
   def reply_or_paste(m, lines, max_lines: 4, title: nil)
     clean_lines = lines.is_a?(String) ? lines.split(/\r?\n/) : lines.map(&:to_s)
     clean_lines = clean_lines.reject { |l| l.strip.empty? }
@@ -183,18 +242,28 @@ class PluginBase
     end
   end
 
-  # Flood-throttled delivery for long output / art banners
+  # Streams multi-line output using dual-interval flood throttling in a background thread.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param lines [Array<String>, String] Text lines to stream
+  # @param tag [String, nil] Throttle profile tag (defaults to lowercase class name)
+  # @param header [String, nil] Optional header message sent before stream starts
+  # @return [void]
   def throttle_stream(m, lines, tag = nil, header: nil)
     cmd_tag = tag || self.class.name.downcase
     send_throttled_lines(m, lines, cmd_tag, header: header)
   end
 
-  # Excuse generator
+  # Generates a random humorous excuse string from the database.
+  #
+  # @return [String] Random excuse
   def excuse
     Util::Util.instance.getExcuse
   end
 
-  # Success generator
+  # Generates a random success celebration string from the database.
+  #
+  # @return [String] Random success phrase
   def success_msg
     Util::Util.instance.getSuccess
   end

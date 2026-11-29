@@ -15,7 +15,24 @@ docs/
 ├── AI_AND_OLLAMA.md           # Ollama integration, Markus persona, context compression
 ├── AUTH_AND_SECURITY.md       # SASL, NickServ account validation, ACL & sandboxing
 ├── FLOOD_AND_THROTTLING.md    # Group throttling, ThrottleManager & pastebin fallback
-└── HOT_RELOAD_AND_OPERATIONS.md # Deployment, zero-downtime hot-reloader & verify.rb
+├── HOT_RELOAD_AND_OPERATIONS.md # Deployment, zero-downtime hot-reloader & verify.rb
+└── api/
+    └── CORE_API.md            # Detailed class-by-class, method-by-method API reference
+
+---
+
+## Auto-Generated HTML Documentation (YARD)
+
+In addition to Markdown manuals, source code methods and classes include **YARD docstrings** (`@param`, `@return`, `@example`).
+
+To build or view the browsable interactive HTML documentation:
+```bash
+# Generate the full HTML documentation website in doc/
+bundle exec rake docs:build
+
+# Start live documentation server (http://localhost:8808)
+bundle exec rake docs:serve
+```
 ```
 
 ---

@@ -21,3 +21,8 @@ gem 'rexml'
 gem 'base64'
 gem 'ostruct'
 
+group :development do
+  gem 'yard', '~> 0.9.36'
+  gem 'rake'
+end
+

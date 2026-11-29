@@ -43,6 +43,7 @@ GEM
       singleton
     racc (1.8.1)
     rainbow (3.1.1)
+    rake (13.4.2)
     rexml (3.4.4)
     rmagick (7.3.1)
       observer (~> 0.1)
@@ -61,6 +62,7 @@ GEM
     time (0.5.0)
       date
     uri (1.1.2)
+    yard (0.9.46)
 
 PLATFORMS
   aarch64-linux-gnu
@@ -85,10 +87,12 @@ DEPENDENCIES
   pastebin
   pastebinrb
   prime
+  rake
   rexml
   rmagick
   shellwords
   sqlite3
+  yard (~> 0.9.36)
 
 CHECKSUMS
   ansirc (1.1.0) sha256=daa080c58adba5f24581b7df475f5ce39b6f8b4892b156bdc80c3c2e8995a3d3
@@ -117,6 +121,7 @@ CHECKSUMS
   prime (0.1.4) sha256=4d755ebf7c2994a6f3a3fee0d072063be3fff2d4042ebff6cd5eebd4747a225e
   racc (1.8.1) sha256=4a7f6929691dbec8b5209a0b373bc2614882b55fc5d2e447a21aaa691303d62f
   rainbow (3.1.1) sha256=039491aa3a89f42efa1d6dec2fc4e62ede96eb6acd95e52f1ad581182b79bc6a
+  rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
   rexml (3.4.4) sha256=19e0a2c3425dfbf2d4fc1189747bdb2f849b6c5e74180401b15734bc97b5d142
   rmagick (7.3.1) sha256=44c64ef42033b4bacf646c8d51d39bb846eb5ae798ed3e9c8a83774f86a721b4
   shellwords (0.3.0) sha256=9cbb51b198855433abfd98bcbe6f53ddecf0182fea437daf4965c2e9d3d6ec38
@@ -132,6 +137,7 @@ CHECKSUMS
   stringio (3.2.0) sha256=c37cb2e58b4ffbd33fe5cd948c05934af997b36e0b6ca6fdf43afa234cf222e1
   time (0.5.0) sha256=abea008a7c3e8d2727f95f6fab334b7862004c514fbb4b3315285910e8d1650f
   uri (1.1.2) sha256=89292e98eabbef6248b0a0ed5e7e398e152f83f17560023a6d94a7f492b169fb
+  yard (0.9.46) sha256=9b1ee37b5da942811dc584d8bb2dfd0efca0a72c44be30bf8282c34955902855
 
 BUNDLED WITH
   4.0.3
