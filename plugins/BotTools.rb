@@ -6,11 +6,13 @@ class BotTools
   include Hooks::ACLHook
   include Util::PluginHelper
   set :prefix, /^:/
-  @clist = %w{bot bot.join bot.part bot.stay}
+  @clist = %w{bot bot.join bot.part bot.stay bot.ident bot.setpass}
   @@commands["bot"] = ":bot - display bot info, channels, and status"
   @@commands["bot.join"] = ":bot.join <channel> - join channel"
   @@commands["bot.part"] = ":bot.part <channel> - part channel"
   @@commands["bot.stay"] = ":bot.stay <channel> - join channel, and add it to autojoin for future sessions"
+  @@commands["bot.ident"] = ":bot.ident - (Admin) send NickServ IDENTIFY using stored password"
+  @@commands["bot.setpass"] = ":bot.setpass <password> - (Superadmin, PM only) save NickServ password and identify immediately"
   @@commands["join"] = ":join <channel> - join channel"
   @@commands["part"] = ":part <channel> - part channel"
   @@commands["stay"] = ":stay <channel> - join channel, and add it to autojoin for future sessions"
@@ -21,6 +23,8 @@ class BotTools
   match(/bot\.join (#?.+)/, method: :join)
   match(/bot\.part (#?.+)/, method: :part)
   match(/bot\.stay (#?.+)/, method: :stay)
+  match(/bot\.ident(?:ify)?$/, method: :ident)
+  match(/bot\.setpass\s+(.+)$/, method: :setpass)
 
   # Legacy aliases
   match(/join (#?.+)/, method: :join)
@@ -87,6 +91,54 @@ class BotTools
       end
     end
     m.reply response
+  end
+
+  def ident(m)
+    @@levelRequired = 100
+    unless aclcheck(m)
+      m.reply "#{m.user.nick}: access denied (admin privilege required)"
+      return
+    end
+
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    row = conf.find({ 'key' => 'pass', 'server' => server }).first
+    if row && row['val']
+      m.bot.User("NickServ").send("IDENTIFY #{row['val']}")
+      m.reply "#{m.user.nick}: sent IDENTIFY to NickServ on #{server}."
+    else
+      m.reply "#{m.user.nick}: no password configured for server '#{server}'. Set one via PM with :bot.setpass <password> or python setup_db.py set-pass."
+    end
+  end
+
+  def setpass(m, password)
+    @@levelRequired = 9001
+    unless aclcheck(m)
+      m.reply "#{m.user.nick}: access denied (superadmin privilege required)"
+      return
+    end
+
+    if m.channel
+      m.reply "#{m.user.nick}: FOR YOUR SECURITY, NEVER SEND PASSWORDS IN A PUBLIC CHANNEL! Please send :bot.setpass to me privately in PM."
+      return
+    end
+
+    pwd = password.strip
+    if pwd.empty?
+      m.reply "Password cannot be empty."
+      return
+    end
+
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.update_one(
+      { 'server' => server, 'key' => 'pass' },
+      { 'val' => pwd },
+      upsert: true
+    )
+
+    m.bot.User("NickServ").send("IDENTIFY #{pwd}")
+    m.reply "Successfully saved NickServ password in database for '#{server}' and sent IDENTIFY to NickServ."
   end
 end
 

@@ -582,6 +582,7 @@ module Util
           c.realname = "[0] (SQLite edition)"
 
           pass_row = conf.find({ 'key' => 'pass', 'server' => name }).first
+          pass_row ||= conf.find({ 'key' => 'pass', 'server' => serv_name }).first
           passwd = pass_row ? pass_row['val'] : nil
 
           if passwd
@@ -610,12 +611,38 @@ module Util
           c.plugins.plugins = pList
 
           on :"477" do |m|
-            puts "[Bot:#{serv_name}] Received 477 (need auth), retrying in 5..."
-            Timer(5, shots: 4) { m.bot.join(m.channel) }
+            puts "[Bot:#{serv_name}] Received 477 (need auth). Sending NickServ IDENTIFY and retrying..."
+            p_row = conf.find({ 'key' => 'pass', 'server' => name }).first
+            p_row ||= conf.find({ 'key' => 'pass', 'server' => serv_name }).first
+            if p_row && p_row['val']
+              m.bot.User("NickServ").send("IDENTIFY #{p_row['val']}")
+            end
+            Timer(3, shots: 4) { m.bot.join(m.channel) }
           end
 
           on :connect do |m|
             m.bot.set_mode("+B") rescue nil
+
+            # Automatically identify with NickServ upon connection
+            p_row = conf.find({ 'key' => 'pass', 'server' => name }).first
+            p_row ||= conf.find({ 'key' => 'pass', 'server' => serv_name }).first
+            if p_row && p_row['val']
+              puts "[Bot:#{serv_name}] Identifying with NickServ upon connection..."
+              m.bot.User("NickServ").send("IDENTIFY #{p_row['val']}")
+            end
+          end
+
+          on :notice do |m|
+            if m.user && m.user.nick.casecmp("nickserv").zero?
+              if m.message =~ /identify/i && m.message =~ /password|registered/i
+                p_row = conf.find({ 'key' => 'pass', 'server' => name }).first
+                p_row ||= conf.find({ 'key' => 'pass', 'server' => serv_name }).first
+                if p_row && p_row['val']
+                  puts "[Bot:#{serv_name}] Received NickServ prompt -> sending IDENTIFY..."
+                  m.bot.User("NickServ").send("IDENTIFY #{p_row['val']}")
+                end
+              end
+            end
           end
         end
       end
