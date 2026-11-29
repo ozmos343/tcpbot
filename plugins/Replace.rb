@@ -1,6 +1,12 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+
+# Message text substitution tool.
+#
+# @author [0] Core Team
 class Replace
 	include Cinch::Plugin
 	include Hooks::ACLHook
@@ -11,6 +17,13 @@ class Replace
 	
 	match /\/(.+)\/(.+)\/(g)?/, method: :replace;
 	
+	# Replaces matching text in recent channel log.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param search [String] Search pattern
+	# @param replace [String] Replacement string
+	# @param global [String, nil] Global replacement flag
+	# @return [void]
 	def replace(m, search, replace, global=nil)
 		db = Util::Util.instance.getCollection("extendobot","logs")
 		res = db.find({

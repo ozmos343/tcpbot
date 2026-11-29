@@ -1,6 +1,13 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+
+# Core operational controls for [0]: channel join/part, autojoin persistence,
+# connection status, and NickServ identification management.
+#
+# @author [0] Core Team
 class BotTools
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -31,11 +38,20 @@ class BotTools
   match(/part (#?.+)/, method: :part)
   match(/stay (#?.+)/, method: :stay)
 
+  # Reports connection status, current network, and list of joined channels.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [void]
   def bot_status(m)
     chans = m.bot.channels.map(&:name).join(", ")
     m.reply "#{m.user.nick}: [[0]] connected to #{m.bot.config.server}:#{m.bot.config.port} as #{m.bot.nick}. Channels: #{chans}"
   end
 
+  # Joins target IRC channel.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param chan [String] Target channel name
+  # @return [void]
   def join(m, chan)
     chan = "##{chan}" if !chan.match(/^#/)
     response = "#{m.user.nick}: " 
@@ -53,6 +69,12 @@ class BotTools
     end
     m.reply response
   end
+
+  # Parts target IRC channel.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param chan [String] Target channel name
+  # @return [void]
   def part(m, chan)
     chan = "##{chan}" if !chan.match(/^#/)
     response = "#{m.user.nick}: " 
@@ -71,6 +93,11 @@ class BotTools
     m.reply(response)
   end
 
+  # Joins channel and saves to autojoin database for future sessions.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param chan [String] Target channel name
+  # @return [void]
   def stay(m, chan)
     debug "request to joinstay chan #{chan}"
     chan = "##{chan}" if !chan.match(/^#/)
@@ -93,6 +120,10 @@ class BotTools
     m.reply response
   end
 
+  # Sends NickServ IDENTIFY using the password saved in SQLite.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [void]
   def ident(m)
     @@levelRequired = 100
     unless aclcheck(m)
@@ -111,6 +142,12 @@ class BotTools
     end
   end
 
+  # Sets the NickServ password in database and identifies immediately.
+  # Must be issued in private message (/msg [0]) by Superadmin (ACL 9001).
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param password [String] NickServ password
+  # @return [void]
   def setpass(m, password)
     @@levelRequired = 9001
     unless aclcheck(m)

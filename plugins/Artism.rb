@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require 'ansirc'
@@ -10,6 +12,13 @@ require 'digest'
 
 require_relative '../classes/Util.rb'
 
+# ANSI and ASCII art browser, player, and capture studio.
+#
+# Connects to `etc/art.sqlite3` containing 56,443 indexed ANSI art entries,
+# provides flood-safe streaming with configurable delays, and supports
+# interactive multi-line IRC paste capture.
+#
+# @author [0] Core Team
 class Artism
   include Cinch::Plugin
   include Hooks::ACLHook

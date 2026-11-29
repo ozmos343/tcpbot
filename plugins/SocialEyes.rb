@@ -2,6 +2,9 @@
 require 'cinch'
 require_relative '../classes/Util.rb'
 
+# Social interaction triggers and pattern reaction engine.
+#
+# @author [0] Core Team
 class SocialEyes
   include Util::PluginHelper
 

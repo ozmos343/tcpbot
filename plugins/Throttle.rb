@@ -2,6 +2,12 @@
 require 'cinch'
 require_relative '../classes/Util.rb'
 
+# Configures dynamic flood rate-limiting parameters across commands.
+#
+# Allows operators to tune group sizing, line delays, and group delays
+# to eliminate `Excess Flood` kills during large text streaming.
+#
+# @author [0] Core Team
 class Throttle
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -24,6 +30,11 @@ class Throttle
 
   KNOWN_TARGETS = %w{default art toilet cowsay fortune}.freeze
 
+  # Displays current throttle configurations for a command or all known targets.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param target [String, nil] Target command tag (e.g. "art", "toilet", or nil for summary)
+  # @return [void]
   def cmd_get(m, target = nil)
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue 'default'
 
@@ -44,6 +55,13 @@ class Throttle
     end
   end
 
+  # Modifies a throttling parameter for a command target.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param target [String] Command tag (e.g. "art" or "default")
+  # @param param [String] Parameter name (group_size, line_delay, group_delay, enabled)
+  # @param val [String] New value
+  # @return [void]
   def cmd_set(m, target, param, val)
     @@levelRequired = 50
     unless aclcheck(m)
@@ -110,6 +128,11 @@ class Throttle
     m.reply "#{m.user.nick}: updated throttle for '#{t}' -> #{canonical_param} = #{saved_val} (status: #{status_str}, #{cfg[:group_size]} lines/group, #{cfg[:line_delay]}s line delay, #{cfg[:group_delay]}s group delay)"
   end
 
+  # Toggles rate limiting enabled status on or off for a command target.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param target [String] Command tag
+  # @return [void]
   def cmd_toggle(m, target)
     @@levelRequired = 50
     unless aclcheck(m)
@@ -127,6 +150,11 @@ class Throttle
     m.reply "#{m.user.nick}: throttling for '#{t}' is now #{state_word}."
   end
 
+  # Resets throttle settings for a target back to default values.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param target [String] Command tag
+  # @return [void]
   def cmd_reset(m, target)
     @@levelRequired = 50
     unless aclcheck(m)

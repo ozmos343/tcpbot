@@ -1,8 +1,17 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'uri'
 require 'open-uri'
 require_relative '../classes/Util.rb'
 require_relative '../classes/Markov.rb'
+
+# Markov chain text generator and web scraper chainsaw.
+#
+# Listens to chat messages to train n-grams and generates procedural
+# sentences on demand.
+#
+# @author [0] Core Team
 class Markovian
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -21,21 +30,12 @@ class Markovian
 
   # Legacy alias
   match /chainsaw (.+)/, method: :chainsaw
-  #timer 10, method: :wharrgarbl, shots: 1
   listen_to :channel
-=begin
-  def wharrgarbl()
-    derp=start(nil,nil,12)
-    Channel("#tcpdirect").send(derp)
-    offset = (1+rand(14).to_i)*60
-    puts "OFFSET: #{offset}"
-    offset=30
-    Timer(offset) { 
-      puts "i wharr then i garbl"
-      wharrgarbl()
-    }
-  end
-=end
+
+  # Listens to channel messages to train n-grams.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [void]
   def listen(m)
     return if m.message.match /^:/
     text = m.message

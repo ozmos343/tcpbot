@@ -1,7 +1,16 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require 'uri'
 require_relative '../classes/Util.rb'
+
+# In-channel link sniffer and searchable URL archive.
+#
+# Listens to chat messages for HTTP/HTTPS links, retrieves their titles,
+# and stores them in SQLite with random recall and search functions.
+#
+# @author [0] Core Team
 class URLThief
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -18,7 +27,12 @@ class URLThief
   @@commands["url.list"] = ":url.list [<query>|/<regex>/] - list/search through stored urls"
   match /url\.(find|list)(?:\s+(.+))?$/, method: :url_find
 
-
+  # Searches stored URLs matching query or regex pattern.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param action [String] Action name ("find" or "list")
+  # @param query [String, nil] Search keyword or /regex/
+  # @return [void]
   def url_find(m, action, query = nil) 
     db = Util::Util.instance.getCollection("extendobot", "urls")
 

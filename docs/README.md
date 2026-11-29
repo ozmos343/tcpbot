@@ -17,7 +17,8 @@ docs/
 ├── FLOOD_AND_THROTTLING.md    # Group throttling, ThrottleManager & pastebin fallback
 ├── HOT_RELOAD_AND_OPERATIONS.md # Deployment, zero-downtime hot-reloader & verify.rb
 └── api/
-    └── CORE_API.md            # Detailed class-by-class, method-by-method API reference
+    ├── CORE_API.md            # Detailed class-by-class, method-by-method Core API reference
+    └── PLUGINS_API.md         # Complete method-by-method reference for all 28 active plugins
 
 ---
 

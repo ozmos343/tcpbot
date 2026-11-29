@@ -1,6 +1,15 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+
+# Manages Access Control List (ACL) permissions tied to NickServ accounts.
+#
+# Prevents nickname spoofing by verifying account authentication before
+# granting permission levels (0-9001).
+#
+# @author [0] Core Team
 class ACL
 	include Cinch::Plugin
 	include Hooks::ACLHook
@@ -35,6 +44,11 @@ class ACL
 	match /acl-rm (.+)/, method: :aclrm
 	match /acl-mod (.+) (\d+)/, method: :aclmod
 	
+	# Retrieves ACL permission level for specified user.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param username [String] Target user nick or NickServ account
+	# @return [void]
 	def aclget(m, username) 
 		aclcheck(m)
 		if(!aclcheck(m)) 
@@ -44,10 +58,20 @@ class ACL
 		get_acl(m,username)
 	end
 
+	# Lists all ACL entries registered for the current server.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @return [void]
 	def aclls(m) 
 		list_acl(m)
 	end
 
+	# Adds a new user to the ACL registry.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param username [String] Target user nick or NickServ account
+	# @param level [String, Integer] Permission level to assign
+	# @return [void]
 	def acladd(m, username, level) 
 		aclcheck(m)
 		if(!aclcheck(m)) 
@@ -57,6 +81,11 @@ class ACL
 		add_acl(m,username,level)
 	end
 
+	# Revokes ACL permissions for the specified user.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param username [String] Target user nick or NickServ account
+	# @return [void]
 	def aclrm(m, username) 
 		aclcheck(m)
 		if(!aclcheck(m)) 
@@ -66,6 +95,12 @@ class ACL
 		rm_acl(m,username)
 	end
 
+	# Modifies the ACL permission level for an existing user.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param username [String] Target user nick or NickServ account
+	# @param level [String, Integer] New permission level to set
+	# @return [void]
 	def aclmod(m, username, level) 
 		aclcheck(m)
 		if(!aclcheck(m)) 

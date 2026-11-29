@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'shellwords'
 require 'uri'
@@ -6,6 +8,10 @@ require_relative '../classes/Util.rb'
 require_relative '../classes/Sandbox.rb'
 require_relative '../classes/Toilet.rb'
 
+# Terminal fun utilities: pure-Ruby TOIlet & FIGlet text banners with rainbow filters,
+# cowsay speech bubbles, fortunes, and font discovery with flood-safe throttling.
+#
+# @author [0] Core Team
 class Unixfun
   include Cinch::Plugin
   include Util::PluginHelper

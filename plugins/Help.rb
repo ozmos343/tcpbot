@@ -1,6 +1,14 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require_relative '../classes/Util.rb'
 
+# Hierarchical command and topic help browser.
+#
+# Resolves exact command names, prefix namespaces (e.g. "art" matching all "art.*"),
+# or searches command descriptions for keywords.
+#
+# @author [0] Core Team
 class Help
   include Cinch::Plugin
   include Util::PluginHelper
@@ -9,6 +17,11 @@ class Help
   set :prefix, /^:/
   match /help(?:\s+(.+))?$/, method: :gethelp
 
+  # Look up help documentation for a specific command, namespace, or topic.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param topic [String, nil] Target command or category
+  # @return [void]
   def gethelp(m, topic = nil)
     cmds = self.class.class_eval { @@commands }
     if topic.nil? || topic.strip.empty?

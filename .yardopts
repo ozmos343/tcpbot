@@ -1,7 +1,7 @@
 --title "[0] Bot - Code & API Documentation"
 --readme README.md
---files docs/PLUGIN_DEVELOPMENT.md,docs/ARCHITECTURE_INVENTORY.md,docs/DATABASE_AND_STORAGE.md,docs/AI_AND_OLLAMA.md,docs/AUTH_AND_SECURITY.md,docs/FLOOD_AND_THROTTLING.md,docs/HOT_RELOAD_AND_OPERATIONS.md
+--files docs/PLUGIN_DEVELOPMENT.md,docs/ARCHITECTURE_INVENTORY.md,docs/DATABASE_AND_STORAGE.md,docs/AI_AND_OLLAMA.md,docs/AUTH_AND_SECURITY.md,docs/FLOOD_AND_THROTTLING.md,docs/HOT_RELOAD_AND_OPERATIONS.md,docs/api/CORE_API.md,docs/api/PLUGINS_API.md
 --output-dir doc
 --markup markdown
-classes/**/*.rb
-plugins/**/*.rb
+classes/*.rb
+plugins/*.rb

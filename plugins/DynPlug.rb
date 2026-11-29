@@ -1,6 +1,12 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+
+# In-chat dynamic loading, unloading, and hot-reloading of plugins and core files.
+#
+# @author [0] Core Team
 class DynPlug
 	include Cinch::Plugin
 	include Hooks::ACLHook

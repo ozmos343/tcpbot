@@ -1,8 +1,14 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
 require_relative '../classes/Sandbox.rb'
 
+# Raw command and Ruby evaluation tool (legacy interface).
+# Gated to Superadmin (ACL 9001).
+#
+# @author [0] Core Team
 class RawCmd
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -15,6 +21,11 @@ class RawCmd
   match /raw (.+)/, method: :raw
   match /eval (.+)/, method: :reval
 
+  # Runs shell command in isolated subprocess.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param cmd [String] Shell command
+  # @return [void]
   def raw(m, cmd)
     unless aclcheck(m)
       m.reply "#{m.user.nick}: quit trynna hax nga"
@@ -27,6 +38,11 @@ class RawCmd
     end
   end
 
+  # Evaluates Ruby code in isolated subprocess.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param code [String] Ruby code
+  # @return [void]
   def reval(m, code)
     unless aclcheck(m)
       m.reply "#{m.user.nick}: quit trynna hax nga"

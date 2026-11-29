@@ -1,6 +1,12 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+
+# In-channel paste creation using pastebin utility.
+#
+# @author [0] Core Team
 class Pastebin
 	include Cinch::Plugin
 	include Hooks::ACLHook
@@ -11,6 +17,11 @@ class Pastebin
 	@@levelRequired = 10
 	match /paste ([a-zA-Z][a-zA-Z0-9]+)/, method: :pastebin;
 	
+	# Uploads plugin source file to pastebin.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param modname [String] Target plugin name
+	# @return [void]
 	def pastebin(m, modname) 
 		aclcheck(m)
 		if(!aclcheck(m)) 

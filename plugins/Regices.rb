@@ -1,6 +1,14 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+
+# In-channel sed-style regex text substitution and message search.
+#
+# Supports `s/<search>/<replace>/[g]` syntax to correct typos in recent channel messages.
+#
+# @author [0] Core Team
 class Regices
     include Cinch::Plugin
     include Hooks::ACLHook
@@ -12,6 +20,13 @@ class Regices
     match /\/(.+)\/(.+)\/(g)?/, method: :replace;
     match /\/(.+)\//, method: :search, prefix: /^m/
 
+    # Replaces occurrences of search pattern with replacement in recent channel log.
+    #
+    # @param m [Cinch::Message] The incoming IRC message
+    # @param search [String] Search pattern
+    # @param replace [String] Replacement string
+    # @param global [String, nil] If "g", replaces all occurrences
+    # @return [void]
     def replace(m, search, replace, global=nil)
         db = Util::Util.instance.getCollection("extendobot","logs")
         res = db.find({

@@ -1,5 +1,11 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require_relative '../classes/Util.rb'
+
+# Manages persistent reminders for users stored in SQLite.
+#
+# @author [0] Core Team
 class Reminder
 	include Cinch::Plugin
 	include Util::PluginHelper
@@ -24,6 +30,11 @@ class Reminder
 	match /list-reminders$/, method: :list
 	match /rm-reminder \/(.+)\/(g)?/, method: :remove
 
+	# Stores a new reminder for the user.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param reminder [String] Reminder content
+	# @return [void]
 	def remind (m, reminder)
 		db = Util::Util.instance.getCollection("extendobot","reminders")
 		v = db.insert_one({"user" => m.user.name, "server" => Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}"), "timestamp" => Time.now.to_i, "content" => reminder})
@@ -35,6 +46,10 @@ class Reminder
 		m.reply str
 	end
 
+	# Lists all reminders saved for the calling user.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @return [void]
 	def list (m)
 		db = Util::Util.instance.getCollection("extendobot","reminders")
 		rs = db.find({"user" => m.user.name, "server" => Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")})
@@ -47,6 +62,12 @@ class Reminder
 		end
 	end
 
+	# Deletes reminders matching regex pattern.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param regex [String] Regular expression pattern to match
+	# @param global [String, nil] If "g", deletes all matching reminders; otherwise deletes the first
+	# @return [void]
 	def remove (m, regex, global=nil)
 		db = Util::Util.instance.getCollection("extendobot","reminders")
 		out = []

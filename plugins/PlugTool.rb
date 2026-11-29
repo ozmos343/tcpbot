@@ -1,6 +1,14 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require_relative '../classes/Util.rb'
 
+# Command discovery, plugin inventory, and hierarchical command navigation.
+#
+# Categorizes top-level commands, tracks subcommands marked with asterisks (`*`),
+# and filters out legacy aliases for a clean IRC interface.
+#
+# @author [0] Core Team
 class PlugTool
   include Cinch::Plugin
   include Util::PluginHelper
@@ -34,11 +42,20 @@ class PlugTool
     ++ -- s// s/// m//
   }.freeze
 
+  # Deliberate failure excuse for users sending literal `:command`.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [void]
   def literal_command(m)
     exc = Util::Util.instance.getExcuse
     m.reply "#{m.user.nick}: #{exc}"
   end
 
+  # Routes plugin list requests with optional filter.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param filter [String, nil] Filter flag (.enabled, .disabled, or nil)
+  # @return [void]
   def interstitial(m, filter = nil) 
     filter = filter.to_s.strip unless filter.nil?
     case filter
@@ -51,6 +68,11 @@ class PlugTool
     end
   end
 
+  # Lists plugins loaded in memory matching filter.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param opt [Symbol] Filter option (:enabled, :disabled, :all)
+  # @return [void]
   def plugs(m, opt) 
     plugins = Dir.glob("./plugins/*.rb").map do |plugin|
       plugname = File.basename(plugin, ".*")
@@ -65,6 +87,11 @@ class PlugTool
     m.reply("#{plugins.length} plugins (#{opt}): " + plugins.join(" "))
   end
 
+  # Displays top-level commands, or drills down into subcommands for target command.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param query [String, nil] Command name or plugin name
+  # @return [void]
   def pluginfo(m, query = nil)
     all_cmds = Util::PluginHelper.class_variable_get(:@@commands)
 

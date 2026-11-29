@@ -1,6 +1,12 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+
+# Inspects plugin source code live in chat and uploads to pastebin.
+#
+# @author [0] Core Team
 class CodeView
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -12,6 +18,11 @@ class CodeView
   @@levelRequired = 10
   match /paste ([a-zA-Z][a-zA-Z0-9]+)/, method: :pastebin;
 
+  # Reads source file for specified plugin and uploads to pastebin.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param modname [String] Target plugin name
+  # @return [void]
   def pastebin(m, modname) 
     response = "#{m.user.nick}: "
     if(!aclcheck(m)) 

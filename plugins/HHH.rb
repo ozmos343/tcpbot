@@ -2,6 +2,12 @@
 require 'cinch'
 require_relative '../classes/Util.rb'
 
+# Reactive conversational trigger listener with cooldown protection.
+#
+# Listens for common chat phrases ("h", "same", "hi") and replies with
+# humorous retorts while enforcing an offset cooldown to prevent spam.
+#
+# @author [0] Core Team
 class HHH
   include Util::PluginHelper
   include Cinch::Plugin
@@ -20,6 +26,10 @@ class HHH
     @mutex = Mutex.new
   end
 
+  # Listens to all channel messages and responds when matched against cooldown.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [void]
   def listen(m)
     msg = m.message
     target = nil

@@ -1,8 +1,14 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
 require_relative '../classes/Sandbox.rb'
 
+# Isolated subprocess execution for shell commands and Ruby evaluation.
+# Strictly gated to Superadmin (ACL 9001).
+#
+# @author [0] Core Team
 class RawDog
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -26,10 +32,19 @@ class RawDog
   match /exec (.+)/, method: :raw
   match /eval (.+)/, method: :reval
 
+  # Help usage notice.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @return [void]
   def raw_help(m)
     m.reply "#{m.user.nick}: :raw <cmd> or :raw.exec <cmd> runs terminal commands; :raw.eval <code> evaluates Ruby in an isolated subprocess."
   end
 
+  # Executes terminal command in an isolated child process with timeout protection.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param cmd [String] Shell command
+  # @return [void]
   def raw(m, cmd)
     unless aclcheck(m)
       e = Util::Util.instance.getExcuse
@@ -47,6 +62,11 @@ class RawDog
     end
   end
 
+  # Evaluates Ruby code snippet in a separate Ruby subprocess.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param code [String] Ruby code snippet
+  # @return [void]
   def reval(m, code)
     unless aclcheck(m)
       e = Util::Util.instance.getExcuse

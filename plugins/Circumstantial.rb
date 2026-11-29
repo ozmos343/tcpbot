@@ -1,5 +1,11 @@
+# frozen_string_literal: true
+
 require 'cinch'
 require_relative '../classes/Util.rb'
+
+# Procedural excuse generation, celebration phrases, and project links.
+#
+# @author [0] Core Team
 class Circumstantial
 	include Cinch::Plugin
 	include Util::PluginHelper
@@ -26,18 +32,37 @@ class Circumstantial
 	match /add-success (.+)/, method: :success_add
 	match /github$/, method: :github
 
+	# Returns GitHub repository URL.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @return [void]
 	def github (m)
 		m.reply "http://github.com/oz-codes/extendobot/tree/tcpbot"
 	end
 
+	# Returns a random procedural excuse.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @return [void]
 	def excuse (m)
                 e = Util::Util.instance.getExcuse()
 		m.reply("#{m.user.nick}: #{e}")
 	end
+
+	# Returns a random procedural success phrase.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @return [void]
 	def success (m)
                 e = Util::Util.instance.getSuccess()
 		m.reply("#{m.user.nick}: #{e}")
 	end
+
+	# Adds a new excuse to the database.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param exc [String] Excuse text
+	# @return [void]
 	def excuse_add (m, exc)
 		res = Util::Util.instance.addExcuse(exc)
 		puts "add excuse res #{res}"
@@ -50,6 +75,11 @@ class Circumstantial
 		end
 	end
 
+	# Adds a new success celebration phrase to the database.
+	#
+	# @param m [Cinch::Message] The incoming IRC message
+	# @param suc [String] Success text
+	# @return [void]
 	def success_add (m, suc)
 		res = Util::Util.instance.addSuccess(suc)
 		puts "add success res #{res}"

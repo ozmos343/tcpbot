@@ -7,6 +7,13 @@ require 'uri'
 require 'open-uri'
 require_relative '../classes/Util.rb'
 
+# Local AI assistant interface connecting to Ollama (`liquid-lfm`).
+#
+# Implements the distilled Markus persona (structural thinker, low-entropy truth,
+# strictly lowercase typography), multi-turn conversational context with user
+# attribution, automatic context summarization, and model lifecycle management.
+#
+# @author [0] Core Team
 class Ollama
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -88,7 +95,12 @@ class Ollama
     @default_token_limit = 65535
   end
 
-  # Public command: Ask the AI (with context & username attribution)
+  # Queries the active Ollama AI model with conversational context and user attribution.
+  # Programmatically converts the model's response to lowercase.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param prompt [String] User prompt or question
+  # @return [void]
   def ask(m, prompt)
     prompt = prompt.strip
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
