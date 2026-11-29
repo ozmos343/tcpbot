@@ -42,12 +42,12 @@ class CloudInference
       type: :openai,
       env_key: 'OPENROUTER_API_KEY',
       endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-      default_model: 'meta-llama/llama-3.3-70b-instruct:free',
+      default_model: 'liquid/lfm-3-1.7b:free',
       recommended_models: %w[
-        meta-llama/llama-3.3-70b-instruct:free
-        deepseek/deepseek-r1:free
-        google/gemini-2.0-flash-exp:free
-        qwen/qwen-2.5-coder-32b-instruct:free
+        liquid/lfm-3-1.7b:free
+        baidu/ernie-5.5-flash-preview:free
+        nvidia/nemotron-3-ultra-550b-a55b:free
+        nvidia/nemotron-3.5-lightning:free
       ],
       docs: 'https://openrouter.ai/openrouter/free',
       extra_headers: {
@@ -61,8 +61,8 @@ class CloudInference
       env_key: 'GEMINI_API_KEY',
       alt_env_keys: %w[GOOGLE_API_KEY GEMINI_KEY],
       endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      default_model: 'gemini-2.0-flash',
-      recommended_models: %w[gemini-2.0-flash gemini-1.5-flash gemini-1.5-pro],
+      default_model: 'gemini-3.8-flash',
+      recommended_models: %w[gemini-3.8-flash gemini-3.5-flash-lite gemini-flash-latest gemini-pro-latest],
       docs: 'https://aistudio.google.com/apikey'
     },
     'groq' => {
@@ -70,8 +70,8 @@ class CloudInference
       type: :openai,
       env_key: 'GROQ_API_KEY',
       endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-      default_model: 'llama-3.3-70b-versatile',
-      recommended_models: %w[llama-3.3-70b-versatile llama-3.1-8b-instant mixtral-8x7b-32768 gemma2-9b-it],
+      default_model: 'openai/gpt-oss-120b',
+      recommended_models: %w[openai/gpt-oss-120b qwen/qwen3.8-27b allam-2-7b],
       docs: 'https://console.groq.com/keys'
     },
     'cerebras' => {
@@ -168,6 +168,13 @@ class CloudInference
     row = conf.find({ 'key' => "ai_key_#{prov}" }).first
     if row && row['val'] && !row['val'].strip.empty?
       return row['val'].strip
+    end
+
+    # Handle multi-key pooling for Gemini if configured
+    if prov == 'gemini' && ENV['GEMINI_API_KEYS'] && !ENV['GEMINI_API_KEYS'].strip.empty?
+      keys = ENV['GEMINI_API_KEYS'].split(',').map(&:strip).reject(&:empty?)
+      @gemini_key_idx = ((@gemini_key_idx || -1) + 1) % keys.length
+      return keys[@gemini_key_idx]
     end
 
     # 2. Check primary environment variable
