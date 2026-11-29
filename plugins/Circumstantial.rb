@@ -8,10 +8,10 @@ class Circumstantial
 	@@commands["excuse.add"] = ":excuse.add <excuse> - add an excuse. procrastinate more, bot!"
 	@@commands["success"] = ":success - get a random success message"
 	@@commands["success.add"] = ":success.add <msg> - add a success message. be a community!"
-	@@commands["bot.github"] = ":bot.github - get github url for extendobot"
+	@@commands["bot.github"] = ":bot.github - get github url for [0]"
 	@@commands["add-excuse"] = ":add-excuse <excuse> - procrastinate more, bot!"
 	@@commands["add-success"] = ":add-success <msg> - add a success message. be a community!"
-	@@commands["github"] = ":github - get github url for extendobot"
+	@@commands["github"] = ":github - get github url for [0]"
 	set :prefix, /^:/
 
 	# Hierarchical matches

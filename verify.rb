@@ -2,7 +2,7 @@
 
 require_relative './classes/Util'
 
-puts "== TESTING EXTENDOBOT CORE =="
+puts "== TESTING [0] CORE =="
 util = Util::Util.instance
 puts "1. Database connected: #{util.db.class}"
 puts "2. Excuses test: #{util.getExcuse}"

@@ -1,5 +1,5 @@
-extendobot
-==========
+[0]
+===
 
 a magical extensible bot written in ruby
 

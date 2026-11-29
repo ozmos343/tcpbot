@@ -1,10 +1,17 @@
 # encoding: utf-8
 require 'cinch'
 require_relative '../classes/Util.rb'
-require_relative '../classes/Mooks.rb'
 
 class SocialEyes
   include Util::PluginHelper
+
+  Opticon = Struct.new(:match, :callback) do
+    def valid?; match.is_a?(Regexp) && callback.respond_to?(:call); end
+    def test(str); str.match(match); end
+    def stdout; callback.call; end
+    def match!(m); self.match = m; end
+    def callback!(&cb); self.callback = cb; end
+  end
   def initialize(*args)
     super
     @responses = [
@@ -54,7 +61,7 @@ class SocialEyes
   end
 
   def add_act
-    act = Mooks::Opticon.new
+    act = Opticon.new
     raise "what the fuck are you, stupid?" if !block_given?
     puts "add new action.."
     yield act

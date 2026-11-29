@@ -15,17 +15,24 @@ class Ollama
 
   set :prefix, /^:/
 
-  @clist = %w{ai ai.models ai.setmodel ai.pull ai.pull.status ai.query ai.system}
-  @@commands["ai"] = ":ai <prompt> - ask the local Ollama AI model a question"
+  @clist = %w{ai ai.models ai.setmodel ai.pull ai.pull.status ai.query ai.system ai.context ai.clear}
+  @@commands["ai"] = ":ai <prompt> - ask the local Ollama AI model (maintains context with user attribution)"
   @@commands["ai.models"] = ":ai.models [regex] - (ACL >= 10) list available models (optional regex/keyword filter)"
   @@commands["ai.setmodel"] = ":ai.setmodel <model> - (ACL >= 50) switch the active Ollama model"
   @@commands["ai.pull"] = ":ai.pull <model> - (ACL >= 50) pull a new model in the background"
   @@commands["ai.pull.status"] = ":ai.pull.status [<model>] - check background download status of models"
   @@commands["ai.query"] = ":ai.query <search> - search the Ollama model registry for downloadable models"
   @@commands["ai.system"] = ":ai.system <instructions> - (ACL >= 50) set AI system prompt"
+  @@commands["ai.context"] = ":ai.context - show active context stats and participants for current channel/PM"
+  @@commands["ai.clear"] = ":ai.clear - clear conversational context history for current channel/PM (alias: :ai.reset)"
 
   match(/ai (.+)/, method: :ask)
   match(/ollama (.+)/, method: :ask)
+
+  match(/ai\.context$/, method: :show_context)
+  match(/ollama\.context$/, method: :show_context)
+  match(/ai\.(?:clear|reset)$/, method: :clear_context)
+  match(/ollama\.(?:clear|reset)$/, method: :clear_context)
 
   match(/ai\.models(?:\s+(.+))?$/, method: :list_models)
   match(/ollama\.models(?:\s+(.+))?$/, method: :list_models)
@@ -47,25 +54,43 @@ class Ollama
   def initialize(*args)
     super
     @default_model = "liquid-lfm"
-    @system_prompt = "You are an intelligent, witty IRC bot named Extendobot. Keep your answers direct, concise, and suitable for an IRC chat room without markdown fluff."
+    @system_prompt = "You are an intelligent, witty IRC bot named [0]. Keep your answers direct, concise, and suitable for an IRC chat room without markdown fluff."
     @pull_tasks = {}
     @pull_mutex = Mutex.new
+    @context_history = {}
+    @context_mutex = Mutex.new
+    @max_context_turns = 16
   end
 
-  # Public command: Ask the AI
+  # Public command: Ask the AI (with context & username attribution)
   def ask(m, prompt)
     prompt = prompt.strip
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    context_key = "#{server}:#{target}"
     model = get_active_model(server)
     system_text = get_system_prompt(server)
+
+    user_turn = "#{m.user.nick}: #{prompt}"
 
     m.reply("#{m.user.nick}: thinking...")
 
     Thread.new do
+      # Retrieve rolling conversation history for this channel/PM
+      history = @context_mutex.synchronize do
+        (@context_history[context_key] ||= []).dup
+      end
+
+      # Construct multi-turn messages array with user attribution
+      messages = [
+        { role: "system", content: system_text }
+      ] + history + [
+        { role: "user", content: user_turn }
+      ]
+
       payload = {
         model: model,
-        prompt: prompt,
-        system: system_text,
+        messages: messages,
         stream: false,
         options: {
           temperature: 0.7,
@@ -73,27 +98,85 @@ class Ollama
         }
       }
 
-      res = query_ollama("/api/generate", payload)
-      if res.nil? || res['response'].nil?
+      # 1. Try /api/chat (standard multi-turn chat endpoint)
+      res = query_ollama("/api/chat", payload)
+      answer = res&.dig('message', 'content')
+
+      # 2. Fallback to /api/generate if /api/chat failed or unsupported
+      if answer.nil? || answer.strip.empty?
+        gen_payload = {
+          model: model,
+          prompt: prompt,
+          system: system_text,
+          stream: false,
+          options: {
+            temperature: 0.7,
+            num_predict: 256
+          }
+        }
+        gen_res = query_ollama("/api/generate", gen_payload)
+        answer = gen_res&.dig('response')
+      end
+
+      if answer.nil? || answer.strip.empty?
         exc = Util::Util.instance.getExcuse
         m.reply("#{m.user.nick}: #{exc} (Ollama model '#{model}' failed to respond)")
         next
       end
 
-      answer = res['response'].strip
-      lines = answer.split(/\r?\n/).reject(&:empty?)
+      clean_answer = answer.strip
 
-      if lines.length <= 4 && answer.length <= 400
+      # Record turn into context history with username attribution
+      @context_mutex.synchronize do
+        hist = @context_history[context_key] ||= []
+        hist << { role: "user", content: user_turn }
+        hist << { role: "assistant", content: clean_answer }
+        hist.shift(hist.length - @max_context_turns) if hist.length > @max_context_turns
+      end
+
+      lines = clean_answer.split(/\r?\n/).reject(&:empty?)
+
+      if lines.length <= 4 && clean_answer.length <= 400
         lines.each { |l| m.reply(l) }
       else
         first_lines = lines.take(3)
         first_lines.each { |l| m.reply(l) }
-        paste_link = paste(answer, "AI Response to #{m.user.nick} (#{model})")
+        paste_link = paste(clean_answer, "AI Response to #{m.user.nick} (#{model})")
         if paste_link
           m.reply("Full response: #{paste_link}")
         end
       end
     end
+  end
+
+  # Show context window stats
+  def show_context(m)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target_name = m.channel ? m.channel.name : m.user.nick
+    context_key = "#{server}:#{target_name.downcase}"
+
+    hist = @context_mutex.synchronize { (@context_history[context_key] || []).dup }
+    if hist.empty?
+      m.reply("#{m.user.nick}: context for #{target_name} is empty (0 messages).")
+    else
+      user_msgs = hist.select { |h| h[:role] == "user" }
+      users = user_msgs.map { |h| h[:content].split(':').first.strip }.uniq.compact
+      m.reply("#{m.user.nick}: context for #{target_name} has #{hist.length} messages (#{user_msgs.length} turns) involving: #{users.join(', ')}. Use :ai.clear to reset.")
+    end
+  end
+
+  # Clear conversation context history
+  def clear_context(m)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target_name = m.channel ? m.channel.name : m.user.nick
+    context_key = "#{server}:#{target_name.downcase}"
+
+    count = 0
+    @context_mutex.synchronize do
+      count = @context_history[context_key]&.length || 0
+      @context_history.delete(context_key)
+    end
+    m.reply("#{m.user.nick}: cleared AI conversation context for #{target_name} (#{count} message(s) cleared).")
   end
 
   # ACL Protected: List models (with optional regex filter)

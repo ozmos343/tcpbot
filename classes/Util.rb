@@ -209,9 +209,9 @@ module Util
         if existing
           tails = JSON.parse(existing['tails'] || '[]') rescue []
           tails.concat(new_tails)
-          @db.execute("UPDATE markov_ngrams SET tails = ? WHERE head = ?", JSON.generate(tails), head)
+          @db.execute("UPDATE markov_ngrams SET tails = ? WHERE head = ?", [JSON.generate(tails), head])
         else
-          @db.execute("INSERT INTO markov_ngrams (head, tails) VALUES (?, ?)", head, JSON.generate(new_tails))
+          @db.execute("INSERT INTO markov_ngrams (head, tails) VALUES (?, ?)", [head, JSON.generate(new_tails)])
         end
         return true
       end
@@ -464,7 +464,7 @@ module Util
 
     def addautojoin(server, chan)
       server = hton(server) unless server.is_a?(String)
-      @db.execute("INSERT OR REPLACE INTO channels (server, channel, autojoin) VALUES (?, ?, 1)", server, chan)
+      @db.execute("INSERT OR REPLACE INTO channels (server, channel, autojoin) VALUES (?, ?, 1)", [server, chan])
     end
 
     def getServers
@@ -476,7 +476,7 @@ module Util
         host = "#{host.config.server}:#{host.config.port}"
       end
       # Match by host or name directly
-      row = @db.get_first_row("SELECT name FROM servers WHERE host = ? OR host LIKE ? OR name = ? LIMIT 1", host, "#{host}:%", host)
+      row = @db.get_first_row("SELECT name FROM servers WHERE host = ? OR host LIKE ? OR name = ? LIMIT 1", [host, "#{host}:%", host])
       row ? row['name'] : host
     end
 
@@ -573,10 +573,10 @@ module Util
           c.messages_per_second = 512
 
           nick_row = conf.find({ 'key' => 'nick', 'server' => name }).first
-          nickname = nick_row ? nick_row['val'] : 'extendobot'
-          c.user = "extendobot"
+          nickname = nick_row ? nick_row['val'] : '[0]'
+          c.user = "[0]"
           c.nick = nickname
-          c.realname = "Extendobot (SQLite edition)"
+          c.realname = "[0] (SQLite edition)"
 
           pass_row = conf.find({ 'key' => 'pass', 'server' => name }).first
           passwd = pass_row ? pass_row['val'] : nil

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Extendobot SQLite Database Setup & Management Script
+[0] SQLite Database Setup & Management Script
 Allows configuring IRC networks, autojoin channels, bot nicknames, and ACLs.
 """
 
@@ -133,7 +133,7 @@ def list_all():
         print(f"  {a['user']} on server '{a['server']}' -> Level {a['level']}")
     print()
 
-def add_server(name, host, port=6667, ssl=0, autoconnect=1, nick="extendobot", password=None, channels=None, admin=None):
+def add_server(name, host, port=6667, ssl=0, autoconnect=1, nick="[0]", password=None, channels=None, admin=None):
     conn = get_db()
     conn.execute(
         "INSERT OR REPLACE INTO servers (name, host, port, ssl, autoconnect) VALUES (?, ?, ?, ?, ?)",

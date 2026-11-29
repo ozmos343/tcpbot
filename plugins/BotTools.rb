@@ -29,7 +29,7 @@ class BotTools
 
   def bot_status(m)
     chans = m.bot.channels.map(&:name).join(", ")
-    m.reply "#{m.user.nick}: [Extendobot] connected to #{m.bot.config.server}:#{m.bot.config.port} as #{m.bot.nick}. Channels: #{chans}"
+    m.reply "#{m.user.nick}: [[0]] connected to #{m.bot.config.server}:#{m.bot.config.port} as #{m.bot.nick}. Channels: #{chans}"
   end
 
   def join(m, chan)
