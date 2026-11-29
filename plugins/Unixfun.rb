@@ -1,11 +1,14 @@
 require 'cinch'
 require 'shellwords'
+require 'uri'
+require 'net/http'
 require_relative '../classes/Util.rb'
 require_relative '../classes/Sandbox.rb'
 
 class Unixfun
   include Cinch::Plugin
   include Util::PluginHelper
+  include Util::PasteMaker
   set :prefix, /^:/
 
   @clist = %w{unix unix.fortune unix.cowsay unix.figlet unix.toilet unix.toilet.fonts}
@@ -14,7 +17,7 @@ class Unixfun
   @@commands["unix.cowsay"] = ":unix.cowsay <string> - cowsay with speech bubble"
   @@commands["unix.figlet"] = ":unix.figlet <string> - render banner with FIGlet/TOIlet"
   @@commands["unix.toilet"] = ":unix.toilet [-f font] [--rainbow|--metal] [-F border] <text> - render TOIlet banner with IRC colours"
-  @@commands["unix.toilet.fonts"] = ":unix.toilet.fonts - list available TOIlet/FIGlet fonts"
+  @@commands["unix.toilet.fonts"] = ":unix.toilet.fonts [filter] - list available TOIlet/FIGlet fonts (or search with filter)"
   @@commands["toilet"] = ":toilet [-f font] [--rainbow|--metal] <text> - render TOIlet banner with IRC colours"
   @@commands["figlet"] = ":figlet <string> - invoke figlet banner with IRC formatting"
   @@commands["cowsay"] = ":cowsay <string> - invoke cowsay with string"
@@ -25,14 +28,14 @@ class Unixfun
   match /unix\.fortune$/, method: :fortune
   match /unix\.cowsay (.+)/, method: :cowsay
   match /unix\.figlet (.+)/, method: :figlet
-  match /unix\.toilet\.fonts$/, method: :toilet_fonts
+  match /unix\.toilet\.fonts(?:\s+(.+))?$/, method: :toilet_fonts
   match /unix\.toilet(?:\s+(.+))?$/, method: :toilet
 
   # Legacy aliases
   match /fortunes?$/, method: :fortune
   match /cowsay (.+)/, method: :cowsay
   match /figlet (.+)/, method: :figlet
-  match /toilet\.fonts$/, method: :toilet_fonts
+  match /toilet\.fonts(?:\s+(.+))?$/, method: :toilet_fonts
   match /toilet(?:\s+(.+))?$/, method: :toilet
 
   def fortune(m)
@@ -62,15 +65,43 @@ class Unixfun
     toilet(m, str)
   end
 
-  def toilet_fonts(m)
+  def toilet_fonts(m, filter = nil)
     fonts = Dir.glob("/usr/share/figlet/*.{tlf,flf}").map do |f|
       File.basename(f).sub(/\.(tlf|flf)$/, '')
-    end.sort
+    end.uniq.sort
 
     if fonts.empty?
       m.reply "#{m.user.nick}: no TOIlet fonts found on system."
+      return
+    end
+
+    if filter && !filter.strip.empty?
+      clean_filter = filter.strip
+      rx = clean_filter.start_with?("/") && clean_filter.end_with?("/") ?
+        Regexp.new(clean_filter[1..-2], Regexp::IGNORECASE) :
+        Regexp.new(Regexp.escape(clean_filter), Regexp::IGNORECASE) rescue /#{clean_filter}/i
+      matched = fonts.select { |f| f.match?(rx) }
+      if matched.empty?
+        m.reply "#{m.user.nick}: no fonts matched '#{filter}'."
+      else
+        m.reply "#{m.user.nick}: #{matched.length} font(s) matched '#{filter}': " + matched.take(25).join(", ")
+        m.reply "...plus #{matched.length - 25} more" if matched.length > 25
+      end
     else
-      m.reply "#{m.user.nick}: Available TOIlet/FIGlet fonts (#{fonts.length}): " + fonts.join(", ")
+      # Try pasting full list
+      title = "TOIlet/FIGlet Fonts (#{fonts.length} available)"
+      link = nil
+      begin
+        link = paste(fonts.join("\n"), title)
+      rescue
+      end
+
+      if link
+        m.reply "#{m.user.nick}: #{fonts.length} fonts available! Full list: #{link} (or use :toilet.fonts <query> to search)"
+      else
+        popular = %w[standard slant shadow big banner digital mini pagga future block ascii12 mono12 wideterm]
+        m.reply "#{m.user.nick}: #{fonts.length} fonts available! Popular: " + popular.join(", ") + " (use :toilet.fonts <search> to filter)"
+      end
       m.reply "Usage: :toilet -f <font> [--rainbow|--metal] [-F border] <text>"
     end
   end
