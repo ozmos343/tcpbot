@@ -1,44 +1,177 @@
 require 'cinch'
 require 'shellwords'
 require_relative '../classes/Util.rb'
+require_relative '../classes/Sandbox.rb'
+
 class Unixfun
-	include Cinch::Plugin
-	include Util::PluginHelper
-	set :prefix, /^:/
-	@clist = %w{unix unix.fortune unix.cowsay unix.figlet}
-	@@commands["unix"] = ":unix - display a random *nix fortune"
-	@@commands["unix.fortune"] = ":unix.fortune - *nix fortunes"
-	@@commands["unix.cowsay"] = ":unix.cowsay <string> - cowsay <string>"
-	@@commands["unix.figlet"] = ":unix.figlet <string> - figlet banner <string>"
-	@@commands["fortune"] = ":fortune(s): *nix fortunes"
-	@@commands["figlet"] = ":figlet <string>: invoke figlet with string"
-	@@commands["cowsay"] = ":cowsay <string>: invoke cowsay with string"
+  include Cinch::Plugin
+  include Util::PluginHelper
+  set :prefix, /^:/
 
-	# Hierarchical matches
-	match /unix$/, method: :fortune
-	match /unix\.fortune$/, method: :fortune
-	match /unix\.cowsay (.+)/, method: :cowsay
-	match /unix\.figlet (.+)/, method: :figlet
+  @clist = %w{unix unix.fortune unix.cowsay unix.figlet unix.toilet unix.toilet.fonts}
+  @@commands["unix"] = ":unix - display a random *nix fortune"
+  @@commands["unix.fortune"] = ":unix.fortune - *nix fortunes"
+  @@commands["unix.cowsay"] = ":unix.cowsay <string> - cowsay with speech bubble"
+  @@commands["unix.figlet"] = ":unix.figlet <string> - render banner with FIGlet/TOIlet"
+  @@commands["unix.toilet"] = ":unix.toilet [-f font] [--rainbow|--metal] [-F border] <text> - render TOIlet banner with IRC colours"
+  @@commands["unix.toilet.fonts"] = ":unix.toilet.fonts - list available TOIlet/FIGlet fonts"
+  @@commands["toilet"] = ":toilet [-f font] [--rainbow|--metal] <text> - render TOIlet banner with IRC colours"
+  @@commands["figlet"] = ":figlet <string> - invoke figlet banner with IRC formatting"
+  @@commands["cowsay"] = ":cowsay <string> - invoke cowsay with string"
+  @@commands["fortune"] = ":fortune - display random *nix fortune"
 
-	# Legacy aliases
-	match /fortunes?/, method: :fortune
-	match /cowsay (.+)/, method: :cowsay
-	match /figlet (.+)/, method: :figlet
-	def fortune(m)
-		do_proc(m,'fortune')
-	end
-	def cowsay(m, str) 
-		puts "cowsay #{str.shellescape}"
-		do_proc(m,'cowsay ' + str.shellescape)
-	end
-	def figlet(m, str)
-		puts "figlet #{str.shellescape}"
-		do_proc(m,'figlet ' + str.shellescape)
-	end	
-	def do_proc(m,name)
-		output = IO.popen(name)
-		output.readlines.each { |line| 
-			m.reply line
-		}			
-	end
+  # Hierarchical matches
+  match /unix$/, method: :fortune
+  match /unix\.fortune$/, method: :fortune
+  match /unix\.cowsay (.+)/, method: :cowsay
+  match /unix\.figlet (.+)/, method: :figlet
+  match /unix\.toilet\.fonts$/, method: :toilet_fonts
+  match /unix\.toilet(?:\s+(.+))?$/, method: :toilet
+
+  # Legacy aliases
+  match /fortunes?$/, method: :fortune
+  match /cowsay (.+)/, method: :cowsay
+  match /figlet (.+)/, method: :figlet
+  match /toilet\.fonts$/, method: :toilet_fonts
+  match /toilet(?:\s+(.+))?$/, method: :toilet
+
+  def fortune(m)
+    res = Util::Sandbox.exec_command("fortune -s", timeout_sec: 3.0, max_lines: 6)
+    if res[:success]
+      res[:output].each_line { |line| m.reply line.chomp }
+    else
+      m.reply "#{m.user.nick}: #{Util::Util.instance.getExcuse}"
+    end
+  end
+
+  def cowsay(m, str)
+    str = str.to_s.strip
+    cmd = "cowsay -W 45 -- #{str.shellescape}"
+    res = Util::Sandbox.exec_command(cmd, timeout_sec: 3.0, max_lines: 15)
+    if res[:success]
+      res[:output].each_line { |line| m.reply line.chomp }
+    else
+      # Pure Ruby cowsay fallback if binary unavailable
+      bubble = ruby_cowsay(str)
+      bubble.each_line { |l| m.reply l.chomp }
+    end
+  end
+
+  def figlet(m, str)
+    # Toilet is a direct superset of Figlet with native IRC color support
+    toilet(m, str)
+  end
+
+  def toilet_fonts(m)
+    fonts = Dir.glob("/usr/share/figlet/*.{tlf,flf}").map do |f|
+      File.basename(f).sub(/\.(tlf|flf)$/, '')
+    end.sort
+
+    if fonts.empty?
+      m.reply "#{m.user.nick}: no TOIlet fonts found on system."
+    else
+      m.reply "#{m.user.nick}: Available TOIlet/FIGlet fonts (#{fonts.length}): " + fonts.join(", ")
+      m.reply "Usage: :toilet -f <font> [--rainbow|--metal] [-F border] <text>"
+    end
+  end
+
+  def toilet(m, args)
+    if args.nil? || args.strip.empty?
+      m.reply "#{m.user.nick}: usage: :toilet [-f font] [--rainbow|--metal] [-F border] <text> (or :toilet.fonts to list fonts)"
+      return
+    end
+
+    tokens = Shellwords.split(args) rescue args.split
+    font = nil
+    filters = []
+    text_parts = []
+
+    idx = 0
+    while idx < tokens.length
+      tok = tokens[idx]
+      case tok
+      when "-f", "--font"
+        idx += 1
+        font = tokens[idx]
+      when "-F", "--filter"
+        idx += 1
+        filters << tokens[idx] if tokens[idx]
+      when "--rainbow"
+        filters << "rainbow"
+      when "--metal"
+        filters << "metal"
+      when "--border"
+        filters << "border"
+      else
+        text_parts << tok
+      end
+      idx += 1
+    end
+
+    text = text_parts.join(" ")
+    if text.empty?
+      m.reply "#{m.user.nick}: please provide text to render (e.g. :toilet --rainbow Hello)"
+      return
+    end
+
+    # Build safe command
+    cmd_parts = ["toilet", "--irc"]
+    filters << "rainbow" if filters.empty? && font.nil? # default to rainbow if no font/filter given
+    filters.each { |f| cmd_parts << "-F" << f }
+    cmd_parts << "-f" << font if font
+    cmd_parts << "--"
+    cmd_parts << text
+
+    escaped_cmd = cmd_parts.map(&:shellescape).join(" ")
+    res = Util::Sandbox.exec_command(escaped_cmd, timeout_sec: 4.0, max_lines: 10)
+
+    if res[:success]
+      res[:output].each_line do |line|
+        m.reply line.chomp unless line.strip.empty?
+      end
+    else
+      m.reply "#{m.user.nick}: [TOIlet Error] #{res[:output]}"
+    end
+  end
+
+  private
+
+  def ruby_cowsay(text)
+    words = text.split
+    lines = []
+    current = ""
+    words.each do |w|
+      if current.length + w.length + 1 > 40
+        lines << current
+        current = w
+      else
+        current = current.empty? ? w : "#{current} #{w}"
+      end
+    end
+    lines << current unless current.empty?
+
+    max_w = lines.map(&:length).max || 0
+    top = " " + ("_" * (max_w + 2))
+    bottom = " " + ("-" * (max_w + 2))
+
+    body = if lines.length == 1
+      ["< #{lines[0].ljust(max_w)} >"]
+    else
+      lines.map.with_index do |l, i|
+        left = (i == 0) ? "/" : (i == lines.length - 1 ? "\\" : "|")
+        right = (i == 0) ? "\\" : (i == lines.length - 1 ? "/" : "|")
+        "#{left} #{l.ljust(max_w)} #{right}"
+      end
+    end
+
+    cow = <<~'COW'
+            \   ^__^
+             \  (oo)\_______
+                (__)\       )\/\
+                    ||----w |
+                    ||     ||
+    COW
+
+    ([top] + body + [bottom, cow]).join("\n")
+  end
 end
