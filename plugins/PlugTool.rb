@@ -3,10 +3,20 @@ require_relative '../classes/Util.rb'
 class PlugTool
 	include Cinch::Plugin
 	include Util::PluginHelper
-	@clist = %w{plugs commands}
+	@clist = %w{plug plug.list plug.commands}
+	@@commands["plug"] = ":plug - produce list of plugins available"
+	@@commands["plug.list"] = ":plug.list [.enabled|.disabled] - list plugins (optional filter)"
+	@@commands["plug.commands"] = ":plug.commands [<plugin>] - produce commands for <plugin>, or all commands if no plugin given"
 	@@commands["plugs"] = ":plugs - produce list of plugins available"
 	@@commands["commands"] = ":commands <plugin> - produce commands for <plugin>, or list of all commands if no plugin is given"
 	set :prefix, /^:/
+
+	# Hierarchical matches
+	match /plug$/, method: :interstitial
+	match /plug\.list(?:\s+(.+))?$/, method: :interstitial
+	match /plug\.commands(?:\s+(.+))?$/, method: :pluginfo
+
+	# Legacy aliases
 	match /commands( .+)?/, method: :pluginfo
 	match /plugs( .+)?/, method: :interstitial
 

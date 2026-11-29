@@ -6,14 +6,27 @@ class RawDog
   include Hooks::ACLHook
   include Util::PluginHelper
   set :prefix, /^:/
-  @clist = %w{exec raw eval}
-  @@commands["exec"] = ":exec <cmd> - run <cmd> through terminal untouched (requires SUPER ADMIN OVER 9000 PRIVILEGES)";
-  @@commands["raw"] = ":raw <cmd> - alias for exec. still same privileges lol."
-  @@commands["eval"] = ":eval <rcode> - evaluate <rcode> as ruby code (requires SUPER ADMIN OVER 9000 PRIVILEGES)";
+  @clist = %w{raw raw.exec raw.eval}
+  @@commands["raw"] = ":raw <cmd> - run <cmd> through terminal (requires ACL >= 9001)"
+  @@commands["raw.exec"] = ":raw.exec <cmd> - run <cmd> through terminal (requires ACL >= 9001)"
+  @@commands["raw.eval"] = ":raw.eval <rcode> - evaluate <rcode> as ruby code (requires ACL >= 9001)"
+  @@commands["exec"] = ":exec <cmd> - alias for :raw"
+  @@commands["eval"] = ":eval <rcode> - evaluate <rcode> as ruby code"
   @@levelRequired = 9001
-  match /exec (.+)/, method: :raw;
-  match /raw (.+)/, method: :raw;
-  match /eval (.+)/, method: :reval;
+
+  # Hierarchical matches
+  match /raw$/, method: :raw_help
+  match /raw\s+([^.\s].*)/, method: :raw
+  match /raw\.exec (.+)/, method: :raw
+  match /raw\.eval (.+)/, method: :reval
+
+  # Legacy aliases
+  match /exec (.+)/, method: :raw
+  match /eval (.+)/, method: :reval
+
+  def raw_help(m)
+    m.reply "#{m.user.nick}: :raw <cmd> or :raw.exec <cmd> runs terminal commands; :raw.eval <code> evaluates Ruby."
+  end
 
 
   def raw(m, cmd)

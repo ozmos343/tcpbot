@@ -5,13 +5,25 @@ class Unixfun
 	include Cinch::Plugin
 	include Util::PluginHelper
 	set :prefix, /^:/
-	@clist = %w{fortune figlet cowsay}
+	@clist = %w{unix unix.fortune unix.cowsay unix.figlet}
+	@@commands["unix"] = ":unix - display a random *nix fortune"
+	@@commands["unix.fortune"] = ":unix.fortune - *nix fortunes"
+	@@commands["unix.cowsay"] = ":unix.cowsay <string> - cowsay <string>"
+	@@commands["unix.figlet"] = ":unix.figlet <string> - figlet banner <string>"
 	@@commands["fortune"] = ":fortune(s): *nix fortunes"
 	@@commands["figlet"] = ":figlet <string>: invoke figlet with string"
 	@@commands["cowsay"] = ":cowsay <string>: invoke cowsay with string"
-	match /fortunes?/, method: :fortune;
-	match /cowsay (.+)/, method: :cowsay;
-	match /figlet (.+)/, method: :figlet;
+
+	# Hierarchical matches
+	match /unix$/, method: :fortune
+	match /unix\.fortune$/, method: :fortune
+	match /unix\.cowsay (.+)/, method: :cowsay
+	match /unix\.figlet (.+)/, method: :figlet
+
+	# Legacy aliases
+	match /fortunes?/, method: :fortune
+	match /cowsay (.+)/, method: :cowsay
+	match /figlet (.+)/, method: :figlet
 	def fortune(m)
 		do_proc(m,'fortune')
 	end

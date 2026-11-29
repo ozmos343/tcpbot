@@ -6,20 +6,36 @@ class DynPlug
 	include Hooks::ACLHook
 	include Util::PluginHelper
 	set :prefix, /^:/
-	@clist = %w{dynload reload unload load coreload}
+	@clist = %w{plug.load plug.unload plug.reload plug.dynload plug.hotswap plug.coreload}
+	@@commands["plug.load"] = ":plug.load <plugname> - load plugin source"
+	@@commands["plug.unload"] = ":plug.unload <plugname> - unload plugin source"
+	@@commands["plug.reload"] = ":plug.reload <plugname>|all - reload plugin source (or 'all' for full system hotswap)"
+	@@commands["plug.dynload"] = ":plug.dynload <plugname> <url> - dynamically load a plugin from <url>"
+	@@commands["plug.hotswap"] = ":plug.hotswap - syntax check and reload all core files and plugins"
+	@@commands["plug.coreload"] = ":plug.coreload - syntax check and reload all core files and plugins"
 	@@commands["dynload"] = ":dynload <plugname> <url> - dynamically load a plugin from <url> using <plugname> as plugin name"
 	@@commands["reload"] = ":reload <plugname>|all - reload plugin source (or 'all' for full system hotswap)"
 	@@commands["unload"] = ":unload <plugname> - unload plugin source"
 	@@commands["load"] = ":load <plugname> - load plugin source"
-    @@commands["coreload"] = ":coreload - syntax check and reload all core files and plugins"
-    @@commands["hotswap"] = ":hotswap - syntax check and reload all core files and plugins"
+	@@commands["coreload"] = ":coreload - syntax check and reload all core files and plugins"
+	@@commands["hotswap"] = ":hotswap - syntax check and reload all core files and plugins"
 	@@levelRequired = 10
-	match /dynload ([a-zA-Z][a-zA-Z0-9]+) (.+)/, method: :dynload;
-	match /reload ([a-zA-Z][a-zA-Z0-9]+)/, method: :reload;
-	match /unload ([a-zA-Z][a-zA-Z0-9]+)/, method: :unload;
-	match /load ([a-zA-Z][a-zA-Z0-9]+)/, method: :mload;
-    match /coreload/, method: :coreload
-    match /hotswap/, method: :hotswap
+
+	# Hierarchical matches
+	match /plug\.dynload ([a-zA-Z][a-zA-Z0-9]+) (.+)/, method: :dynload
+	match /plug\.reload ([a-zA-Z][a-zA-Z0-9]+)/, method: :reload
+	match /plug\.unload ([a-zA-Z][a-zA-Z0-9]+)/, method: :unload
+	match /plug\.load ([a-zA-Z][a-zA-Z0-9]+)/, method: :mload
+	match /plug\.coreload/, method: :coreload
+	match /plug\.hotswap/, method: :hotswap
+
+	# Legacy aliases
+	match /dynload ([a-zA-Z][a-zA-Z0-9]+) (.+)/, method: :dynload
+	match /reload ([a-zA-Z][a-zA-Z0-9]+)/, method: :reload
+	match /unload ([a-zA-Z][a-zA-Z0-9]+)/, method: :unload
+	match /load ([a-zA-Z][a-zA-Z0-9]+)/, method: :mload
+	match /coreload/, method: :coreload
+	match /hotswap/, method: :hotswap
 	
 	
 	def dynload(m, modname, url) 

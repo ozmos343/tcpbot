@@ -8,12 +8,18 @@ class Markovian
   include Hooks::ACLHook
   include Util::PluginHelper
   set :prefix, /^:/
-  @clist = %w{markov}
-  @@commands["markov"] = ":markov <length> <seed>- generates a markov chain of <length> words, starting with optional word <seed>"
+  @clist = %w{markov markov.chainsaw}
+  @@commands["markov"] = ":markov [<length>] [<seed>] - generates a markov chain of <length> words, starting with optional word <seed>"
+  @@commands["markov.chainsaw"] = ":markov.chainsaw <url> - grabs the text at <url> and chainsaws it to death!!!"
   @@commands["chainsaw"] = ":chainsaw <url> - grabs the text at <url> and chainsaws it to death!!!"
+
+  # Hierarchical matches
   match /markov$/, method: :markov
   match /markov (\d+)$/, method: :markov
   match /markov (\d+) (.+)/, method: :markov
+  match /markov\.chainsaw (.+)/, method: :chainsaw
+
+  # Legacy alias
   match /chainsaw (.+)/, method: :chainsaw
   #timer 10, method: :wharrgarbl, shots: 1
   listen_to :channel

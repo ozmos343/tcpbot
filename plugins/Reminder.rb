@@ -3,13 +3,25 @@ require_relative '../classes/Util.rb'
 class Reminder
 	include Cinch::Plugin
 	include Util::PluginHelper
-	@clist = %w{remind-me list-reminders rm-reminder}
+	@clist = %w{remind remind.list remind.rm}
+	@@commands["remind"] = ":remind <text> - store a reminder for yourself (or :remind alone to list)"
+	@@commands["remind.list"] = ":remind.list - view your stored reminders"
+	@@commands["remind.rm"] = ":remind.rm /<regex>/[g] - removes reminders matching <regex>"
 	@@commands["remind-me"] = ":remind-me <reminder> - store <reminder>"
 	@@commands["list-reminders"] = ":list-reminders - view reminders"
-	@@commands["rm-reminder"] = ":rm-reminder /<regex>/<global> - removes one reminder that matches <regex> (case sensitive) (put g at the end to remove all that match)"
+	@@commands["rm-reminder"] = ":rm-reminder /<regex>/<global> - removes one reminder that matches <regex>"
 	set :prefix, /^:/
+
+	# Hierarchical matches
+	match /remind$/, method: :list
+	match /remind\s+([^.\s].*)/, method: :remind
+	match /remind\.list$/, method: :list
+	match /remind\.rm \/(.+)\/(g)?/, method: :remove
+	match /remind\.del \/(.+)\/(g)?/, method: :remove
+
+	# Legacy aliases
 	match /remind-me (.+)?/, method: :remind
-	match /list-reminders/, method: :list
+	match /list-reminders$/, method: :list
 	match /rm-reminder \/(.+)\/(g)?/, method: :remove
 
 	def remind (m, reminder)

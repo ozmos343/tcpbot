@@ -6,6 +6,7 @@ require 'net/http'
 require 'prime'
 require 'sqlite3'
 require 'zlib'
+require 'digest'
 
 require_relative '../classes/Util.rb'
 
@@ -16,16 +17,51 @@ class Artism
   include Util::PasteMaker
   set :prefix, /^:/
 
-  @clist = %w{art.list art.play art.random}
-  @@commands["art.list"] = ":art.list [/regex/[i]] - list all the available art to play; optional regex to filter it down (and you can do /regex/i for case insensitivity dawg)"
+  @clist = %w{
+    art art.play art.random art.list
+    art.listen art.done art.cancel art.status
+    art.user art.mine art.info
+  }
+
+  @@commands["art"] = ":art [<name>] - play art by <name>, or play random art if no name given"
+  @@commands["art.play"] = ":art.play <name> - play a specific art file"
+  @@commands["art.random"] = ":art.random - play a random art file"
+  @@commands["art.list"] = ":art.list [/regex/[i]] - list available art files with optional regex filter"
+  @@commands["art.listen"] = ":art.listen <name> - begin capturing pasted ANSI/ASCII art under <name>"
+  @@commands["art.done"] = ":art.done - finish capturing and save art to SQLite with your provenance"
+  @@commands["art.cancel"] = ":art.cancel - cancel the active art capture session"
+  @@commands["art.status"] = ":art.status - check status of active art capture session"
+  @@commands["art.user"] = ":art.user [<nick>] - list art saved by <nick> (defaults to yourself)"
+  @@commands["art.mine"] = ":art.mine - list art saved by you"
+  @@commands["art.info"] = ":art.info <name> - view provenance and details for an art file"
+
+  # Top-level and sub-level command matches
+  match(/art$/, method: :artspew)
+  match(/art\s+([^.\s][^\s]*)/, method: :play_art) # :art <name> (not :art.sub)
+
+  match(/art\.play (.+)/, method: :play_art)
+  match(/art\.random/, method: :artspew)
+  match(/art\.rand/, method: :artspew)
+
   match(/art\.list\s*$/, method: :artlist)
   match(/art\.list (\/(.+)\/(i)?)/, method: :artlist)
 
-  @@commands["art.play"] = ":art.play <name> - play a specific file, :art.list can be used to see what is available"
-  match(/art\.play (.+)/, method: :play_art)
+  match(/art\.listen\s+(?:\(?([^\)\s]+)\)?)/, method: :start_listen)
+  match(/art\.capture\s+(?:\(?([^\)\s]+)\)?)/, method: :start_listen)
 
-  @@commands["art.random"] = ":art.random - play a random art file, who cares what it might be?"
-  match(/art\.random/, method: :artspew)
+  match(/art\.done$/, method: :save_listen)
+  match(/art\.cancel$/, method: :cancel_listen)
+  match(/art\.abort$/, method: :cancel_listen)
+  match(/art\.status$/, method: :listen_status)
+
+  match(/art\.user(?:\s+(.+))?$/, method: :list_user_art)
+  match(/art\.author(?:\s+(.+))?$/, method: :list_user_art)
+  match(/art\.mine$/, method: :list_my_art)
+
+  match(/art\.info (.+)/, method: :art_info)
+
+  # Passive listener to capture lines when in listen mode
+  listen_to :message, method: :capture_line
 
   timer 30.minutes, method: :gather_files
 
@@ -33,6 +69,8 @@ class Artism
     super
     @db_path = File.expand_path("../etc/art.sqlite3", __dir__)
     @files = []
+    @listening_sessions = {}
+    @listen_mutex = Mutex.new
     gather_files
   end
 
@@ -51,20 +89,25 @@ class Artism
     end
   end
 
+  # ==========================================
+  # Art Playback & Listing
+  # ==========================================
+
   def play_art(m, art)
     art = art.strip
     response = ""
     exc = Util::Util.instance.getExcuse
     row = art_db.get_first_row(
-      "SELECT a.name, b.content FROM art a JOIN blobs b ON a.blob_id = b.blob_id WHERE a.name = ? OR a.name LIKE ? LIMIT 1",
-      art, "%/#{art}"
+      "SELECT a.name, a.author, a.created_at, b.content FROM art a JOIN blobs b ON a.blob_id = b.blob_id WHERE a.name = ? OR a.name LIKE ? LIMIT 1",
+      [art, "%/#{art}"]
     )
 
     if row.nil?
       response << "#{m.user.nick}: #{exc} (#{art} does not appear to EXIST smfh lern2type)"
     else
       begin
-        response << "%s %s\n" % [Format(:red, "Now playing: "), Format(:red, :bold, row['name'])]
+        author_tag = row['author'] ? " [saved by: #{row['author']}]" : ""
+        response << "%s %s%s\n" % [Format(:red, "Now playing: "), Format(:red, :bold, row['name']), author_tag]
         raw_art = Zlib::Inflate.inflate(row['content'])
         response << raw_art
       rescue => e
@@ -112,5 +155,197 @@ class Artism
       response << "here are the #{list.length} result(s) found.\n" << list.join(", ")
     end
     m.reply response
+  end
+
+  # ==========================================
+  # Art Listen / Capture Feature
+  # ==========================================
+
+  def start_listen(m, name)
+    clean_name = name.to_s.strip.gsub(/^[\(\[\<]|[\)\]\>]$/, '')
+    if clean_name.empty?
+      m.reply "#{m.user.nick}: please specify a valid name for the art file (e.g. :art.listen myart)"
+      return
+    end
+
+    # Check if art already exists
+    existing = art_db.get_first_row("SELECT name, author FROM art WHERE name = ? COLLATE NOCASE", [clean_name])
+    warning = existing ? " (Warning: '#{existing['name']}' already exists and will be overwritten)" : ""
+
+    key = m.user.nick.downcase
+    @listen_mutex.synchronize do
+      @listening_sessions[key] = {
+        name: clean_name,
+        channel: m.channel ? m.channel.name : nil,
+        buffer: [],
+        started_at: Time.now
+      }
+    end
+
+    m.reply "#{m.user.nick}: [Artism] Now listening for '#{clean_name}'#{warning}. Paste your art now! Send :art.done when finished or :art.cancel to abort."
+  end
+
+  def capture_line(m)
+    return if m.user.nil?
+    key = m.user.nick.downcase
+
+    # Don't capture bot control commands as part of the art
+    return if m.message =~ /^:(?:art\.(?:done|cancel|abort|status|listen|capture))/
+
+    @listen_mutex.synchronize do
+      session = @listening_sessions[key]
+      return unless session
+
+      # Only capture in the same channel or in PM
+      channel_match = (session[:channel].nil? && m.channel.nil?) || (m.channel && m.channel.name.downcase == session[:channel].to_s.downcase)
+      if channel_match
+        session[:buffer] << m.message
+      end
+    end
+  end
+
+  def save_listen(m)
+    key = m.user.nick.downcase
+    session = nil
+
+    @listen_mutex.synchronize do
+      session = @listening_sessions.delete(key)
+    end
+
+    unless session
+      m.reply "#{m.user.nick}: you are not currently in an :art.listen session. Start one with :art.listen <name>."
+      return
+    end
+
+    if session[:buffer].empty?
+      m.reply "#{m.user.nick}: no lines were captured for '#{session[:name]}'. Session aborted."
+      return
+    end
+
+    raw_content = session[:buffer].join("\n")
+    line_count = session[:buffer].length
+    compressed = Zlib::Deflate.deflate(raw_content, Zlib::BEST_COMPRESSION)
+    hash = Digest::SHA256.hexdigest(raw_content)
+
+    begin
+      # Check if blob already exists
+      existing_blob = art_db.get_first_row("SELECT blob_id FROM blobs WHERE hash = ?", [hash])
+      blob_id = nil
+      if existing_blob
+        blob_id = existing_blob['blob_id']
+      else
+        art_db.execute(
+          "INSERT INTO blobs (hash, size, content) VALUES (?, ?, ?)",
+          [hash, raw_content.bytesize, SQLite3::Blob.new(compressed)]
+        )
+        blob_id = art_db.last_insert_row_id
+      end
+
+      # Provenance: use authname if user is identified, otherwise nick
+      author = (m.user.authed? && m.user.authname) ? m.user.authname : m.user.nick
+      now_str = Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
+
+      art_db.execute(
+        "INSERT OR REPLACE INTO art (name, blob_id, author, created_at, lines) VALUES (?, ?, ?, ?, ?)",
+        [session[:name], blob_id, author, now_str, line_count]
+      )
+
+      # Update in-memory file index
+      @files << session[:name] unless @files.any? { |f| f.casecmp(session[:name]).zero? }
+
+      m.reply "#{m.user.nick}: successfully saved '#{session[:name]}' (#{line_count} lines, #{raw_content.bytesize} bytes) with provenance author '#{author}'!"
+    rescue => e
+      m.reply "#{m.user.nick}: error saving art to database: #{e.message}"
+    end
+  end
+
+  def cancel_listen(m)
+    key = m.user.nick.downcase
+    session = nil
+
+    @listen_mutex.synchronize do
+      session = @listening_sessions.delete(key)
+    end
+
+    if session
+      m.reply "#{m.user.nick}: cancelled art capture for '#{session[:name]}' (#{session[:buffer].length} lines discarded)."
+    else
+      m.reply "#{m.user.nick}: you have no active :art.listen session."
+    end
+  end
+
+  def listen_status(m)
+    key = m.user.nick.downcase
+    session = @listen_mutex.synchronize { @listening_sessions[key] }
+
+    if session
+      elapsed = (Time.now - session[:started_at]).to_i
+      m.reply "#{m.user.nick}: active capture for '#{session[:name]}' - #{session[:buffer].length} lines captured (#{elapsed}s elapsed). Send :art.done to save."
+    else
+      m.reply "#{m.user.nick}: you do not have an active :art.listen session."
+    end
+  end
+
+  # ==========================================
+  # Provenance & Metadata Commands
+  # ==========================================
+
+  def list_my_art(m)
+    list_user_art(m, nil)
+  end
+
+  def list_user_art(m, user_query)
+    target_author = if user_query && !user_query.strip.empty?
+      user_query.strip
+    else
+      (m.user.authed? && m.user.authname) ? m.user.authname : m.user.nick
+    end
+
+    rows = art_db.execute(
+      "SELECT name, created_at, lines FROM art WHERE author LIKE ? ORDER BY created_at DESC",
+      [target_author]
+    )
+
+    if rows.empty?
+      m.reply "#{m.user.nick}: no art found saved by '#{target_author}'."
+      return
+    end
+
+    items = rows.map do |r|
+      lines_info = r['lines'] ? " (#{r['lines']} lines)" : ""
+      "#{r['name']}#{lines_info}"
+    end
+
+    if items.length > 20
+      title = "Art saved by #{target_author}"
+      code = items.join("\n")
+      begin
+        link = paste(code, title)
+        m.reply "#{m.user.nick}: '#{target_author}' saved #{items.length} art pieces: #{link}"
+      rescue
+        m.reply "#{m.user.nick}: '#{target_author}' saved #{items.length} art pieces (showing first 15): " + items.take(15).join(", ")
+      end
+    else
+      m.reply "#{m.user.nick}: art saved by '#{target_author}' (#{items.length}): " + items.join(", ")
+    end
+  end
+
+  def art_info(m, art_name)
+    art_name = art_name.strip
+    row = art_db.get_first_row(
+      "SELECT a.name, a.author, a.created_at, a.lines, b.size, b.hash FROM art a JOIN blobs b ON a.blob_id = b.blob_id WHERE a.name = ? OR a.name LIKE ? LIMIT 1",
+      [art_name, "%/#{art_name}"]
+    )
+
+    if row.nil?
+      m.reply "#{m.user.nick}: art file '#{art_name}' not found."
+    else
+      author = row['author'] || 'legacy / imported'
+      saved = row['created_at'] || 'initial import'
+      lines = row['lines'] ? "#{row['lines']} lines" : 'unmeasured'
+      size = "#{row['size']} bytes"
+      hash_short = row['hash'] ? row['hash'][0..9] : 'unknown'
+      m.reply "#{m.user.nick}: [Artism] '#{row['name']}' | Author: #{author} | Saved: #{saved} | Length: #{lines} | Size: #{size} | SHA: #{hash_short}"
+    end
   end
 end

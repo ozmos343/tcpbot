@@ -7,18 +7,33 @@ class ACL
 	include Util::PluginHelper
 	include Util::ACLHelper
 	set :prefix, /^:/
-	@clist = %w{acl-get acl-ls acl-add acl-rm acl-mod}
-	@@commands["acl-get"] = ":acl-get <user> - get acl level for <user>"
-	@@commands["acl-ls"] = ":acl-ls - list acl settings"
-	@@commands["acl-add"] = ":acl-add <user> <level> - add <user> with acl <level>"
-	@@commands["acl-rm"] = ":acl-rm <user> - revoke <user>'s acl"
-	@@commands["acl-mod"] = ":acl-mod <user> <level> - set <user>'s acl to <level>"
+	@clist = %w{acl acl.ls acl.get acl.add acl.rm acl.mod}
+	@@commands["acl"] = ":acl - list all ACL settings"
+	@@commands["acl.ls"] = ":acl.ls - list all ACL settings"
+	@@commands["acl.get"] = ":acl.get <user> - get ACL level for <user>"
+	@@commands["acl.add"] = ":acl.add <user> <level> - add <user> with ACL <level>"
+	@@commands["acl.rm"] = ":acl.rm <user> - revoke <user>'s ACL"
+	@@commands["acl.mod"] = ":acl.mod <user> <level> - set <user>'s ACL to <level>"
+
 	@@levelRequired = 100
-	match /acl-get (.+)/, method: :aclget;
-	match /acl-ls/, method: :aclls;
-	match /acl-add (.+) (\d+)/, method: :acladd;
-	match /acl-rm (.+)/, method: :aclrm;
-	match /acl-mod (.+) (\d+)/, method: :aclmod;
+
+	# Hierarchical syntax: :acl[.sub]
+	match /acl$/, method: :aclls
+	match /acl\.ls$/, method: :aclls
+	match /acl\.list$/, method: :aclls
+	match /acl\.get (.+)/, method: :aclget
+	match /acl\.add (.+) (\d+)/, method: :acladd
+	match /acl\.rm (.+)/, method: :aclrm
+	match /acl\.del (.+)/, method: :aclrm
+	match /acl\.mod (.+) (\d+)/, method: :aclmod
+	match /acl\.set (.+) (\d+)/, method: :aclmod
+
+	# Legacy backward-compatible aliases
+	match /acl-get (.+)/, method: :aclget
+	match /acl-ls$/, method: :aclls
+	match /acl-add (.+) (\d+)/, method: :acladd
+	match /acl-rm (.+)/, method: :aclrm
+	match /acl-mod (.+) (\d+)/, method: :aclmod
 	
 	def aclget(m, username) 
 		aclcheck(m)
