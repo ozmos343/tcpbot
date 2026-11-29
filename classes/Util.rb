@@ -154,7 +154,7 @@ module Util
       end
 
       unless in_memory_filters.empty?
-        rows.select! do |row|
+        rows = rows.select do |row|
           in_memory_filters.all? do |k_str, rxp|
             row[k_str] && row[k_str].to_s.match?(rxp)
           end

@@ -4,13 +4,14 @@ require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
 
-# In-channel sed-style regex text substitution and message search across channel logs.
+# In-channel regex text substitution, transliteration, and log search.
 #
 # Supports:
-# - `s/<search>/<replace>/[g]` syntax to correct typos in recent channel messages.
-# - `m/<search>/[flags]` and `q/<search>/[flags]` syntax to search channel history:
+# - `s/<search>/<replace>/[flags]` - regex substitution in recent channel messages (flags: `g` = global, `i` = case-insensitive, `m` = multiline, `x` = extended)
+# - `tr/<from>/<to>/[flags]` - UNIX/Perl character transliteration (flags: `s` = squeeze, `c` = complement)
+# - `m/<search>/[flags]` and `q/<search>/[flags]` - search channel history:
 #   - `m/<search>/` - returns single most recent matching message
-#   - `m/<search>/g` - searches all channel history; displays up to 4 inline or uploads full results to pastebin
+#   - `m/<search>/g` - searches all channel history (returns inline if <= 2 matches, uploads to pastebin if > 2)
 #   - `m/<search>/i` - case-insensitive search
 #   - `m/<search>/gi` - global and case-insensitive search
 #
@@ -22,12 +23,14 @@ class Regices
   include Util::PasteMaker
 
   set :prefix, /^s/
-  @clist = %w{s/// m// q//}
-  @@commands["s///"] = "s/<search>/<replacement>/[g] - replace <search> with <replacement> from recent messages (g is global)"
-  @@commands["m//"]  = "m/<search>/[flags] - search logs (flags: g = search all history & return all matches; i = case-insensitive)"
-  @@commands["q//"]  = "q/<search>/[flags] - alias for m//"
+  @clist = %w{s/// m// q// tr///}
+  @@commands["s///"]  = "s/<search>/<replacement>/[flags] - replace <search> with <replacement> in recent messages (flags: g = global, i = case-insensitive)"
+  @@commands["tr///"] = "tr/<from>/<to>/[flags] - transliterate characters in recent messages (flags: s = squeeze, c = complement)"
+  @@commands["m//"]   = "m/<search>/[flags] - search logs (flags: g = search all history & return paste if > 2 matches, i = case-insensitive)"
+  @@commands["q//"]   = "q/<search>/[flags] - alias for m//"
 
-  match /\/(.+?)\/(.+?)(?:\/(g)?)?$/, method: :replace
+  match /\/(.+?)\/(.*?)(?:\/([a-zA-Z]*))?$/, method: :replace
+  match /\/(.+?)\/(.*?)(?:\/([a-zA-Z]*))?$/, method: :transliterate, prefix: /^(?:tr|y)/
   match /\/(.+)\/([a-zA-Z]*)$/, method: :search, prefix: /^[mq]/
 
   # Replaces occurrences of search pattern with replacement in recent channel log.
@@ -35,26 +38,43 @@ class Regices
   # @param m [Cinch::Message] The incoming IRC message
   # @param search [String] Search pattern
   # @param replace [String] Replacement string
-  # @param global [String, nil] If "g", replaces all occurrences
+  # @param flags [String, nil] Regex flags (e.g. "g", "i", "gi")
   # @return [void]
-  def replace(m, search, replace, global = nil)
+  def replace(m, search, replace, flags = nil)
     db = Util::Util.instance.getCollection("extendobot", "logs")
     server_key = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue (m.bot.config.server || "default")
     chan_name = m.channel ? m.channel.name : nil
 
+    flags_str = flags.to_s.downcase
+    is_global = flags_str.include?('g')
+    is_case_insensitive = flags_str.include?('i')
+    is_multiline = flags_str.include?('m')
+    is_extended = flags_str.include?('x')
+
+    regex_opts = 0
+    regex_opts |= Regexp::IGNORECASE if is_case_insensitive
+    regex_opts |= Regexp::MULTILINE if is_multiline
+    regex_opts |= Regexp::EXTENDED if is_extended
+
+    begin
+      rxp = Regexp.new(search, regex_opts)
+    rescue RegexpError
+      rxp = Regexp.new(Regexp.escape(search), regex_opts)
+    end
+
     filter = {
       "server" => server_key,
-      "text"   => /#{search}/
+      "text"   => rxp
     }
     filter["channel"] = chan_name if chan_name
 
     res = db.find(filter).limit(30).sort({ "time" => -1 })
-    debug "rcvd regex: s/#{search}/#{replace}"
+    debug "rcvd regex: s/#{search}/#{replace}/#{flags}"
 
     if res.count > 0
       row = res.to_a.detect do |x|
         t = x['text'] || x[:text]
-        t && !t.match(/^s\//)
+        t && !t.match(/^(?:[mqs]|tr|y)\//) && !t.match(/^:[a-zA-Z]/)
       end
 
       if row.nil?
@@ -67,25 +87,75 @@ class Regices
       out = String.new
       out << "What #{user} %s to say was:\n" % [Format(:italic, :bold, "meant")]
       out << "<#{prefix}#{user}> "
-      method = (global != nil) ? :gsub : :sub
+      method = is_global ? :gsub : :sub
       text_val = row['text'] || row[:text] || ""
-      out << text_val.send(method, /#{search}/, replace)
+      out << text_val.send(method, rxp, replace)
       m.reply(out)
     else
       m.reply("could not find any messages matching /#{search}/")
     end
   end
 
+  # Transliterates characters from recent channel messages using UNIX/Perl tr syntax.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param from [String] Source character set or range (e.g. "a-z")
+  # @param to [String] Destination character set or replacement (e.g. "A-Z")
+  # @param flags [String] Optional flags: 's' to squeeze repeated characters, 'c' to complement source set
+  # @return [void]
+  def transliterate(m, from, to, flags = "")
+    db = Util::Util.instance.getCollection("extendobot", "logs")
+    server_key = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue (m.bot.config.server || "default")
+    chan_name = m.channel ? m.channel.name : nil
+
+    filter = { "server" => server_key }
+    filter["channel"] = chan_name if chan_name
+
+    res = db.find(filter).limit(30).sort({ "time" => -1 })
+    debug "rcvd tr: tr/#{from}/#{to}/#{flags}"
+
+    row = res.to_a.detect do |x|
+      t = x['text'] || x[:text]
+      t && !t.match(/^(?:[mqs]|tr|y)\//) && !t.match(/^:[a-zA-Z]/)
+    end
+
+    if row.nil?
+      m.reply("could not find any recent messages to transliterate")
+      return
+    end
+
+    flags_str = flags.to_s.downcase
+    squeeze = flags_str.include?('s')
+    complement = flags_str.include?('c')
+
+    from_set = complement ? (from.start_with?('^') ? from : "^#{from}") : from
+    text_val = row['text'] || row[:text] || ""
+
+    begin
+      result_text = squeeze ? text_val.tr_s(from_set, to) : text_val.tr(from_set, to)
+    rescue ArgumentError => e
+      m.reply("tr error: #{e.message}")
+      return
+    end
+
+    user = row['user'] || row[:user]
+    prefix = user_prefix(m, user)
+    out = String.new
+    out << "What #{user} %s to say was:\n" % [Format(:italic, :bold, "meant")]
+    out << "<#{prefix}#{user}> #{result_text}"
+    m.reply(out)
+  end
+
   # Searches logged channel messages using regex or substring match.
   #
   # Without the `g` flag, returns the single most recent matching message.
   # With the `g` flag, searches the entire history:
-  # - If 1-4 matches, prints all matches directly in channel with timestamps.
-  # - If >4 matches, prints the 3 most recent and uploads the full list to pastebin.
+  # - If 1-2 matches, prints matches directly in channel with timestamps.
+  # - If >2 matches, prints the 2 most recent and uploads the full list to pastebin.
   #
   # @param m [Cinch::Message] The incoming IRC message
   # @param search [String] Search query pattern
-  # @param flags [String] Optional regex flags (e.g. "g", "i", "gi")
+  # @param flags [String] Optional regex flags (e.g. "g", "i", "gi", "m", "x")
   # @return [void]
   def search(m, search, flags = "")
     db = Util::Util.instance.getCollection("extendobot", "logs")
@@ -95,12 +165,18 @@ class Regices
     flags_str = flags.to_s.downcase
     is_global = flags_str.include?('g')
     is_case_insensitive = flags_str.include?('i')
+    is_multiline = flags_str.include?('m')
+    is_extended = flags_str.include?('x')
+
+    regex_opts = 0
+    regex_opts |= Regexp::IGNORECASE if is_case_insensitive
+    regex_opts |= Regexp::MULTILINE if is_multiline
+    regex_opts |= Regexp::EXTENDED if is_extended
 
     begin
-      regex_opts = is_case_insensitive ? Regexp::IGNORECASE : 0
       rxp = Regexp.new(search, regex_opts)
     rescue RegexpError
-      rxp = Regexp.new(Regexp.escape(search), is_case_insensitive ? Regexp::IGNORECASE : 0)
+      rxp = Regexp.new(Regexp.escape(search), regex_opts)
     end
 
     filter = { "server" => server_key }
@@ -112,7 +188,7 @@ class Regices
     matching_rows = []
     all_rows.each do |row|
       text = row['text'] || row[:text] || ""
-      next if text =~ /^[mqs]\//
+      next if text =~ /^(?:[mqs]|tr|y)\//
       next if text =~ /^:[a-zA-Z]/
       matching_rows << row if text.match?(rxp)
     end
@@ -137,12 +213,12 @@ class Regices
       formatted_lines = chronological.map { |r| format_log_entry(m, r) }
       total = formatted_lines.length
 
-      if total <= 4
+      if total <= 2
         formatted_lines.each { |line| m.reply line }
       else
-        # Display 3 most recent matches inline
-        recent_3 = formatted_lines.last(3)
-        recent_3.each { |line| m.reply line }
+        # Display 2 most recent matches inline
+        recent_matches = formatted_lines.last(2)
+        recent_matches.each { |line| m.reply line }
 
         # Upload full archive to pastebin
         paste_title = "Search matches for /#{search}/ in #{chan_name || 'logs'}"
