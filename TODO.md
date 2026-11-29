@@ -35,5 +35,8 @@
 - [x] Hierarchical `:(plugin)[.sub]` command architecture with alias preservation.
 - [x] Paginated output with `dpaste.org` pastebin integration for long lists.
 - [x] Multi-turn conversational context with per-user attribution (`:ai`, `:ai.context`, `:ai.clear`).
+- [x] Configurable context length & token thresholds (`:ai.context.limit`, `:ai.context.tokens`).
+- [x] Intelligent on-demand & auto-compression with Ollama context summarization (`:ai.context.summarize`).
 - [x] Renamed bot identity from Extendobot to `[0]` across all configs, outputs, and system prompts.
 - [x] Deprecated/removed `classes/Mooks.rb` and cleaned up `plugins/SocialEyes.rb`.
+- [x] Flood-safe throttled streaming for long art and TOIlet banners.

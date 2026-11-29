@@ -15,7 +15,10 @@ class Ollama
 
   set :prefix, /^:/
 
-  @clist = %w{ai ai.models ai.setmodel ai.pull ai.pull.status ai.query ai.system ai.context ai.clear}
+  @clist = %w{
+    ai ai.models ai.setmodel ai.pull ai.pull.status ai.query ai.system
+    ai.context ai.context.summarize ai.context.limit ai.context.tokens ai.clear
+  }
   @@commands["ai"] = ":ai <prompt> - ask the local Ollama AI model (maintains context with user attribution)"
   @@commands["ai.models"] = ":ai.models [regex] - (ACL >= 10) list available models (optional regex/keyword filter)"
   @@commands["ai.setmodel"] = ":ai.setmodel <model> - (ACL >= 50) switch the active Ollama model"
@@ -23,7 +26,10 @@ class Ollama
   @@commands["ai.pull.status"] = ":ai.pull.status [<model>] - check background download status of models"
   @@commands["ai.query"] = ":ai.query <search> - search the Ollama model registry for downloadable models"
   @@commands["ai.system"] = ":ai.system <instructions> - (ACL >= 50) set AI system prompt"
-  @@commands["ai.context"] = ":ai.context - show active context stats and participants for current channel/PM"
+  @@commands["ai.context"] = ":ai.context - show active context stats, compression status, and participants"
+  @@commands["ai.context.summarize"] = ":ai.context.summarize - compress and summarize conversational context on demand"
+  @@commands["ai.context.limit"] = ":ai.context.limit <n> - set maximum message turns before auto-compression"
+  @@commands["ai.context.tokens"] = ":ai.context.tokens <n> - set estimated token ceiling before auto-compression"
   @@commands["ai.clear"] = ":ai.clear - clear conversational context history for current channel/PM (alias: :ai.reset)"
 
   match(/ai (.+)/, method: :ask)
@@ -31,6 +37,17 @@ class Ollama
 
   match(/ai\.context$/, method: :show_context)
   match(/ollama\.context$/, method: :show_context)
+
+  match(/ai\.context\.summarize$/, method: :cmd_summarize_context)
+  match(/context\.summarize$/, method: :cmd_summarize_context)
+  match(/ai\.summarize$/, method: :cmd_summarize_context)
+
+  match(/ai\.context\.(?:limit|len)\s+(\d+)$/, method: :cmd_set_context_limit)
+  match(/context\.(?:limit|len)\s+(\d+)$/, method: :cmd_set_context_limit)
+
+  match(/ai\.context\.(?:tokens|maxtokens)\s+(\d+)$/, method: :cmd_set_context_tokens)
+  match(/context\.(?:tokens|maxtokens)\s+(\d+)$/, method: :cmd_set_context_tokens)
+
   match(/ai\.(?:clear|reset)$/, method: :clear_context)
   match(/ollama\.(?:clear|reset)$/, method: :clear_context)
 
@@ -57,9 +74,10 @@ class Ollama
     @system_prompt = "You are an intelligent, witty IRC bot named [0]. Keep your answers direct, concise, and suitable for an IRC chat room without markdown fluff."
     @pull_tasks = {}
     @pull_mutex = Mutex.new
-    @context_history = {}
+    @context_state = {} # context_key => { messages: [], summary: nil, summarized_count: 0 }
     @context_mutex = Mutex.new
-    @max_context_turns = 16
+    @default_context_limit = 20
+    @default_token_limit = 2048
   end
 
   # Public command: Ask the AI (with context & username attribution)
@@ -67,26 +85,53 @@ class Ollama
     prompt = prompt.strip
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
     target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    target_display = m.channel ? m.channel.name : m.user.nick
     context_key = "#{server}:#{target}"
     model = get_active_model(server)
     system_text = get_system_prompt(server)
+    max_msgs = get_context_limit(server, target)
+    max_toks = get_token_limit(server, target)
 
     user_turn = "#{m.user.nick}: #{prompt}"
 
     m.reply("#{m.user.nick}: thinking...")
 
     Thread.new do
-      # Retrieve rolling conversation history for this channel/PM
-      history = @context_mutex.synchronize do
-        (@context_history[context_key] ||= []).dup
+      # 1. Retrieve context state
+      ctx = nil
+      @context_mutex.synchronize do
+        ctx = (@context_state[context_key] ||= { messages: [], summary: nil, summarized_count: 0 })
       end
 
-      # Construct multi-turn messages array with user attribution
-      messages = [
-        { role: "system", content: system_text }
-      ] + history + [
-        { role: "user", content: user_turn }
-      ]
+      # 2. Check auto-compression condition:
+      # If message count or estimated token amount exceeds threshold, summarize older messages
+      est_tokens = context_tokens(ctx, system_text) + estimate_tokens(user_turn)
+      if ctx[:messages].length >= max_msgs || est_tokens >= max_toks
+        puts "[Ollama] Context limit reached for #{context_key} (#{ctx[:messages].length} msgs, ~#{est_tokens} tokens). Auto-compressing..."
+        summarize_context!(context_key, server, model, target_display)
+      end
+
+      # Re-fetch context after possible summarization
+      history_messages = []
+      active_summary = nil
+      sum_count = 0
+      @context_mutex.synchronize do
+        ctx = @context_state[context_key]
+        history_messages = ctx[:messages].dup
+        active_summary = ctx[:summary]
+        sum_count = ctx[:summarized_count] || 0
+      end
+
+      # Construct multi-turn messages array with summary and user attribution
+      messages = [ { role: "system", content: system_text } ]
+      if active_summary && !active_summary.empty?
+        messages << {
+          role: "system",
+          content: "[Summary of earlier conversation (#{sum_count} messages): #{active_summary}]"
+        }
+      end
+      messages += history_messages
+      messages << { role: "user", content: user_turn }
 
       payload = {
         model: model,
@@ -128,10 +173,9 @@ class Ollama
 
       # Record turn into context history with username attribution
       @context_mutex.synchronize do
-        hist = @context_history[context_key] ||= []
-        hist << { role: "user", content: user_turn }
-        hist << { role: "assistant", content: clean_answer }
-        hist.shift(hist.length - @max_context_turns) if hist.length > @max_context_turns
+        ctx = @context_state[context_key] ||= { messages: [], summary: nil, summarized_count: 0 }
+        ctx[:messages] << { role: "user", content: user_turn }
+        ctx[:messages] << { role: "assistant", content: clean_answer }
       end
 
       lines = clean_answer.split(/\r?\n/).reject(&:empty?)
@@ -154,15 +198,100 @@ class Ollama
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
     target_name = m.channel ? m.channel.name : m.user.nick
     context_key = "#{server}:#{target_name.downcase}"
+    system_text = get_system_prompt(server)
+    max_msgs = get_context_limit(server, target_name.downcase)
+    max_toks = get_token_limit(server, target_name.downcase)
 
-    hist = @context_mutex.synchronize { (@context_history[context_key] || []).dup }
-    if hist.empty?
-      m.reply("#{m.user.nick}: context for #{target_name} is empty (0 messages).")
-    else
-      user_msgs = hist.select { |h| h[:role] == "user" }
-      users = user_msgs.map { |h| h[:content].split(':').first.strip }.uniq.compact
-      m.reply("#{m.user.nick}: context for #{target_name} has #{hist.length} messages (#{user_msgs.length} turns) involving: #{users.join(', ')}. Use :ai.clear to reset.")
+    ctx = nil
+    @context_mutex.synchronize do
+      ctx = @context_state[context_key] ? {
+        messages: @context_state[context_key][:messages].dup,
+        summary: @context_state[context_key][:summary],
+        summarized_count: @context_state[context_key][:summarized_count]
+      } : nil
     end
+
+    if ctx.nil? || (ctx[:messages].empty? && ctx[:summary].nil?)
+      m.reply("#{m.user.nick}: context for #{target_name} is empty (0 messages | limit: #{max_msgs} msgs, #{max_toks} tokens).")
+      return
+    end
+
+    user_msgs = ctx[:messages].select { |h| h[:role] == "user" }
+    users = user_msgs.map { |h| h[:content].split(':').first.strip }.uniq.compact
+    active_users = users.empty? ? "none yet" : users.join(', ')
+
+    est_tokens = context_tokens(ctx, system_text)
+
+    status_line = "#{m.user.nick}: [Context for #{target_name}] #{ctx[:messages].length} active msgs (#{user_msgs.length} turns) | Tokens: ~#{est_tokens}/#{max_toks} est. | Limit: #{max_msgs} msgs | Participants: #{active_users}"
+    m.reply status_line
+
+    if ctx[:summary] && !ctx[:summary].empty?
+      m.reply "#{m.user.nick}: [Summary active: #{ctx[:summarized_count] || 0} earlier msgs compressed] \"#{ctx[:summary]}\""
+    end
+    m.reply "#{m.user.nick}: Options: :ai.context.summarize (compress now), :ai.context.limit <n> (set turn limit), :ai.clear (reset)"
+  end
+
+  # On-demand context summarization
+  def cmd_summarize_context(m)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target_name = m.channel ? m.channel.name : m.user.nick
+    context_key = "#{server}:#{target_name.downcase}"
+    model = get_active_model(server)
+
+    m.reply("#{m.user.nick}: compressing conversation context for #{target_name}...")
+
+    Thread.new do
+      success, res_or_summary, count = summarize_context!(context_key, server, model, target_name)
+      if success
+        m.reply("#{m.user.nick}: successfully summarized #{count} message(s) for #{target_name}! New summary: \"#{res_or_summary}\"")
+      else
+        m.reply("#{m.user.nick}: could not summarize context (#{res_or_summary}).")
+      end
+    end
+  end
+
+  # Configure context message limit
+  def cmd_set_context_limit(m, limit_str)
+    num = limit_str.to_i
+    if num < 4 || num > 200
+      m.reply("#{m.user.nick}: please specify a context limit between 4 and 200 messages.")
+      return
+    end
+
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    target_name = m.channel ? m.channel.name : m.user.nick
+
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.update_one(
+      { 'server' => server, 'key' => "context_limit_#{target}" },
+      { 'val' => num.to_s },
+      upsert: true
+    )
+
+    m.reply("#{m.user.nick}: context message limit for #{target_name} set to #{num} messages.")
+  end
+
+  # Configure context token limit
+  def cmd_set_context_tokens(m, tokens_str)
+    num = tokens_str.to_i
+    if num < 256 || num > 131072
+      m.reply("#{m.user.nick}: please specify a token limit between 256 and 131072 tokens.")
+      return
+    end
+
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    target_name = m.channel ? m.channel.name : m.user.nick
+
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.update_one(
+      { 'server' => server, 'key' => "token_limit_#{target}" },
+      { 'val' => num.to_s },
+      upsert: true
+    )
+
+    m.reply("#{m.user.nick}: context token limit for #{target_name} set to #{num} tokens.")
   end
 
   # Clear conversation context history
@@ -172,11 +301,17 @@ class Ollama
     context_key = "#{server}:#{target_name.downcase}"
 
     count = 0
+    had_summary = false
     @context_mutex.synchronize do
-      count = @context_history[context_key]&.length || 0
-      @context_history.delete(context_key)
+      if @context_state[context_key]
+        count = @context_state[context_key][:messages]&.length || 0
+        count += @context_state[context_key][:summarized_count] || 0
+        had_summary = !@context_state[context_key][:summary].nil?
+        @context_state.delete(context_key)
+      end
     end
-    m.reply("#{m.user.nick}: cleared AI conversation context for #{target_name} (#{count} message(s) cleared).")
+    summary_info = had_summary ? " (including summarized history)" : ""
+    m.reply("#{m.user.nick}: cleared AI conversation context for #{target_name} (#{count} message(s) cleared#{summary_info}).")
   end
 
   # ACL Protected: List models (with optional regex filter)
@@ -476,6 +611,104 @@ class Ollama
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => 'ollama_system' }).first
     row ? row['val'] : @system_prompt
+  end
+
+  def get_context_limit(server, target)
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    row = conf.find({ 'server' => server, 'key' => "context_limit_#{target}" }).first
+    row ||= conf.find({ 'server' => server, 'key' => "ollama_context_limit" }).first
+    row ? row['val'].to_i : @default_context_limit
+  end
+
+  def get_token_limit(server, target)
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    row = conf.find({ 'server' => server, 'key' => "token_limit_#{target}" }).first
+    row ||= conf.find({ 'server' => server, 'key' => "ollama_token_limit" }).first
+    row ? row['val'].to_i : @default_token_limit
+  end
+
+  def estimate_tokens(text)
+    return 0 if text.nil? || text.empty?
+    (text.length / 3.8).ceil
+  end
+
+  def context_tokens(ctx, system_text)
+    return 0 unless ctx
+    total_chars = system_text.to_s.length
+    total_chars += ctx[:summary].to_s.length if ctx[:summary]
+    (ctx[:messages] || []).each { |m| total_chars += m[:content].to_s.length }
+    (total_chars / 3.8).ceil
+  end
+
+  # Compresses earlier conversation history into a concise context summary
+  def summarize_context!(context_key, server, model, target_name)
+    ctx = nil
+    to_summarize = []
+    keep_messages = []
+
+    @context_mutex.synchronize do
+      ctx = @context_state[context_key]
+      return [false, "context is empty"] if ctx.nil? || (ctx[:messages].empty? && ctx[:summary].nil?)
+
+      # If fewer than 2 messages and already summarized, nothing new
+      if ctx[:messages].length <= 2 && ctx[:summary]
+        return [false, "not enough new messages to summarize"]
+      end
+
+      # Keep recent 2-4 messages for immediate continuity, summarize older portion
+      if ctx[:messages].length > 4
+        split_point = ctx[:messages].length - 4
+        to_summarize = ctx[:messages].take(split_point)
+        keep_messages = ctx[:messages].drop(split_point)
+      else
+        to_summarize = ctx[:messages].dup
+        keep_messages = []
+      end
+    end
+
+    convo_text = +""
+    convo_text << "Earlier summary: #{ctx[:summary]}\n" if ctx[:summary]
+    convo_text << "Recent conversation:\n"
+    to_summarize.each do |msg|
+      prefix = msg[:role] == "user" ? "" : "[0]: "
+      convo_text << "#{prefix}#{msg[:content]}\n"
+    end
+
+    summary_payload = {
+      model: model,
+      messages: [
+        {
+          role: "system",
+          content: "You are a concise conversation summarizer. Summarize the following IRC conversation segment into 2-3 sentences. Focus on the main topics, user names, key facts, and decisions discussed:"
+        },
+        {
+          role: "user",
+          content: convo_text
+        }
+      ],
+      stream: false,
+      options: {
+        temperature: 0.3,
+        num_predict: 160
+      }
+    }
+
+    res = query_ollama("/api/chat", summary_payload)
+    new_summary = res&.dig('message', 'content')&.strip
+
+    if new_summary.nil? || new_summary.empty?
+      return [false, "model failed to generate summary"]
+    end
+
+    count_compressed = to_summarize.length
+    @context_mutex.synchronize do
+      ctx = @context_state[context_key] ||= { messages: [], summary: nil, summarized_count: 0 }
+      ctx[:summary] = new_summary
+      ctx[:summarized_count] = (ctx[:summarized_count] || 0) + count_compressed
+      ctx[:messages] = keep_messages
+    end
+
+    [true, new_summary, count_compressed]
   end
 
   def query_ollama(endpoint, payload = nil)
