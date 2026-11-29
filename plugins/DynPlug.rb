@@ -8,16 +8,18 @@ class DynPlug
 	set :prefix, /^:/
 	@clist = %w{dynload reload unload load coreload}
 	@@commands["dynload"] = ":dynload <plugname> <url> - dynamically load a plugin from <url> using <plugname> as plugin name"
-	@@commands["reload"] = ":reload <plugname> - reload plugin source"
+	@@commands["reload"] = ":reload <plugname>|all - reload plugin source (or 'all' for full system hotswap)"
 	@@commands["unload"] = ":unload <plugname> - unload plugin source"
 	@@commands["load"] = ":load <plugname> - load plugin source"
-    @@commands["coreload"] = ":coreload - reload core class files"
+    @@commands["coreload"] = ":coreload - syntax check and reload all core files and plugins"
+    @@commands["hotswap"] = ":hotswap - syntax check and reload all core files and plugins"
 	@@levelRequired = 10
 	match /dynload ([a-zA-Z][a-zA-Z0-9]+) (.+)/, method: :dynload;
 	match /reload ([a-zA-Z][a-zA-Z0-9]+)/, method: :reload;
 	match /unload ([a-zA-Z][a-zA-Z0-9]+)/, method: :unload;
 	match /load ([a-zA-Z][a-zA-Z0-9]+)/, method: :mload;
     match /coreload/, method: :coreload
+    match /hotswap/, method: :hotswap
 	
 	
 	def dynload(m, modname, url) 
@@ -58,8 +60,12 @@ class DynPlug
 			m.reply("#{m.user.nick}: your access level is not high enough for this command.")
 			return
 		end
-			unload(m, modname)
-			mload(m, modname)
+		if modname.downcase == "all"
+			hotswap(m)
+			return
+		end
+		unload(m, modname)
+		mload(m, modname)
 	end
 	def unload(m, modname) 
 		if(!aclcheck(m)) 
@@ -107,28 +113,19 @@ class DynPlug
 		end
 	end
 
-    def coreload(m)
+    def hotswap(m)
         response = "#{m.user.nick}: "
         if(!aclcheck(m)) 
             response << "your access level is not high enough for this command."
         else
-            response << "Loading...\n"
-            cores = Dir.glob("*.rb", base: "classes/")
-            total = cores.length
-            count = 0
-            msg = []
-            cores.each { |core|
-                begin
-                    load "classes/#{core}"
-                    msg.push("#{core} loaded successfully!")
-                    count += 1
-                rescue Exception => e
-                    msg.push " failed to reload: #{e}"
-                end
-            }
-            response << msg.join(" // ") << "\n#{count}/#{total} core files reloaded."
+            success, msg = Util::HotReloader.instance.reload_all("IRC command by #{m.user.nick}")
+            response << msg
         end
         m.reply response
+    end
+
+    def coreload(m)
+        hotswap(m)
     end
             
 

@@ -5,16 +5,23 @@ require 'emoji'
 require 'emoji/string_ext'
 require_relative './classes/Util'
 
-utils = Util::Util.new;
+# Setup Hot-reload SIGHUP handler and intelligent file watcher
+reloader = Util::HotReloader.instance
+reloader.setup_signals
+reloader.start_watcher(debounce: 2.0)
+
+utils = Util::Util.new
 bots = Util::BotFamily.instance
-servers = utils.getServers()
-servers.each { |serv| 
+servers = utils.getServers
+
+servers.each do |serv|
   if serv['autoconnect'].to_i == 1 || serv['autoconnect'] == true
-    bots.add(serv) 
-    puts "autoconnect to #{serv['name']} (#{serv['host']})"
-  else 
-    puts "ignoring #{serv['name']}"
+    bots.add(serv)
+    puts "[Extendobot] Autoconnecting to #{serv['name']} (#{serv['host']})"
+  else
+    puts "[Extendobot] Ignoring disabled server: #{serv['name']}"
   end
-}	
+end
+
 bots.startAll
 utils.MainLoop

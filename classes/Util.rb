@@ -6,6 +6,7 @@ require 'json'
 require 'sqlite3'
 require_relative 'Hooks.rb'
 require_relative 'Meta.rb'
+require_relative 'HotReloader.rb'
 
 module Util
   # Row wrapper allowing indifferent access (:key or 'key')
@@ -495,6 +496,14 @@ module Util
       @@family[name]
     end
 
+    def all
+      @@family.values
+    end
+
+    def names
+      @@family.keys
+    end
+
     def self.add(opts)
       instance.add(opts)
     end
@@ -609,6 +618,33 @@ module Util
 
     def stop
       @bot.stop
+    end
+
+    def reload_plugins
+      puts "[Bot] Hot-reloading plugins on #{@bot.config.server}..."
+      # Unregister existing plugin instances
+      @bot.plugins.to_a.each do |p|
+        @bot.plugins.unregister_plugin(p) rescue nil
+      end
+
+      new_plugins = []
+      plugins_dir = File.expand_path("../plugins", __dir__)
+      Pathname.glob("#{plugins_dir}/*.rb").each do |plugin_path|
+        base = File.basename(plugin_path, '.rb')
+        begin
+          load plugin_path
+          if Object.const_defined?(base)
+            new_plugins << Object.const_get(base)
+          end
+        rescue => e
+          puts "[Bot] Error loading #{base}: #{e}"
+        end
+      end
+
+      new_plugins.each do |klass|
+        @bot.plugins.register_plugin(klass) rescue nil
+      end
+      puts "[Bot] Finished hot-reloading #{new_plugins.length} plugins on #{@bot.config.server}."
     end
   end
 
