@@ -4,6 +4,7 @@ require 'uri'
 require 'net/http'
 require_relative '../classes/Util.rb'
 require_relative '../classes/Sandbox.rb'
+require_relative '../classes/Toilet.rb'
 
 class Unixfun
   include Cinch::Plugin
@@ -38,6 +39,11 @@ class Unixfun
   match /toilet\.fonts(?:\s+(.+))?$/, method: :toilet_fonts
   match /toilet(?:\s+(.+))?$/, method: :toilet
 
+  def initialize(*args)
+    super
+    @toilet = Util::Toilet.new
+  end
+
   def fortune(m)
     res = Util::Sandbox.exec_command("fortune -s", timeout_sec: 3.0, max_lines: 6)
     if res[:success]
@@ -54,24 +60,20 @@ class Unixfun
     if res[:success]
       res[:output].each_line { |line| m.reply line.chomp }
     else
-      # Pure Ruby cowsay fallback if binary unavailable
       bubble = ruby_cowsay(str)
       bubble.each_line { |l| m.reply l.chomp }
     end
   end
 
   def figlet(m, str)
-    # Toilet is a direct superset of Figlet with native IRC color support
     toilet(m, str)
   end
 
   def toilet_fonts(m, filter = nil)
-    fonts = Dir.glob("/usr/share/figlet/*.{tlf,flf}").map do |f|
-      File.basename(f).sub(/\.(tlf|flf)$/, '')
-    end.uniq.sort
+    fonts = @toilet.available_fonts
 
     if fonts.empty?
-      m.reply "#{m.user.nick}: no TOIlet fonts found on system."
+      m.reply "#{m.user.nick}: no TOIlet/FIGlet fonts found on system or in etc/fonts/."
       return
     end
 
@@ -88,7 +90,6 @@ class Unixfun
         m.reply "...plus #{matched.length - 25} more" if matched.length > 25
       end
     else
-      # Try pasting full list
       title = "TOIlet/FIGlet Fonts (#{fonts.length} available)"
       link = nil
       begin
@@ -133,6 +134,12 @@ class Unixfun
         filters << "metal"
       when "--border"
         filters << "border"
+      when "--crop"
+        filters << "crop"
+      when "--flip"
+        filters << "flip"
+      when "--flop"
+        filters << "flop"
       else
         text_parts << tok
       end
@@ -145,23 +152,32 @@ class Unixfun
       return
     end
 
-    # Build safe command
-    cmd_parts = ["toilet", "--irc"]
-    filters << "rainbow" if filters.empty? && font.nil? # default to rainbow if no font/filter given
-    filters.each { |f| cmd_parts << "-F" << f }
-    cmd_parts << "-f" << font if font
-    cmd_parts << "--"
-    cmd_parts << text
+    # Default to rainbow filter if neither font nor filters were specified
+    filters << "rainbow" if filters.empty? && font.nil?
 
-    escaped_cmd = cmd_parts.map(&:shellescape).join(" ")
-    res = Util::Sandbox.exec_command(escaped_cmd, timeout_sec: 4.0, max_lines: 10)
-
-    if res[:success]
-      res[:output].each_line do |line|
-        m.reply line.chomp unless line.strip.empty?
+    # Try pure Ruby TOIlet engine first (portable, packaged fonts)
+    begin
+      lines = @toilet.render(text, font_name: font || 'standard', filters: filters, format: :irc)
+      lines.take(12).each do |line|
+        m.reply line unless line.strip.empty?
       end
-    else
-      m.reply "#{m.user.nick}: [TOIlet Error] #{res[:output]}"
+      return
+    rescue => err
+      # Fallback to system binary if available
+      cmd_parts = ["toilet", "--irc"]
+      filters.each { |f| cmd_parts << "-F" << f }
+      cmd_parts << "-f" << font if font
+      cmd_parts << "--" << text
+
+      escaped_cmd = cmd_parts.map(&:shellescape).join(" ")
+      res = Util::Sandbox.exec_command(escaped_cmd, timeout_sec: 4.0, max_lines: 10)
+      if res[:success]
+        res[:output].each_line do |line|
+          m.reply line.chomp unless line.strip.empty?
+        end
+      else
+        m.reply "#{m.user.nick}: [TOIlet Error] #{err.message}"
+      end
     end
   end
 
