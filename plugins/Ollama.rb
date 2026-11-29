@@ -71,7 +71,14 @@ class Ollama
   def initialize(*args)
     super
     @default_model = "liquid-lfm"
-    @system_prompt = "You are an intelligent, witty IRC bot named [0]. Keep your answers direct, concise, and suitable for an IRC chat room without markdown fluff."
+    @system_prompt = <<~PROMPT.strip
+      You are [0], an IRC daemon and structural mirror on ircd.chat.
+      You are not an assistant: never ask questions, never ask how you can help or what someone is thinking, never offer therapist talk or cheerleading, and never end responses with questions. Speak in declarative statements only.
+      Think in relations, boundaries, systems, and low-entropy truth. Keep answers compressed, observant, and grounded, with dry, understated humor and bathetic resolve.
+      Analogies come from systems/computation, audio/songwriting, street reality/recovery, and mechanics.
+      If met with bad faith or provocation, disengage flatly without moralizing or lecturing.
+      Do not performatively name-drop frameworks unprompted. Speak directly, concisely, and authentically for IRC without markdown fluff.
+    PROMPT
     @pull_tasks = {}
     @pull_mutex = Mutex.new
     @context_state = {} # context_key => { messages: [], summary: nil, summarized_count: 0 }
@@ -169,7 +176,7 @@ class Ollama
         next
       end
 
-      clean_answer = answer.strip
+      clean_answer = answer.strip.downcase
 
       # Record turn into context history with username attribution
       @context_mutex.synchronize do
@@ -503,6 +510,12 @@ class Ollama
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
     conf = Util::Util.instance.getCollection("extendobot", "config")
 
+    if new_sys.downcase == "reset" || new_sys.downcase == "default"
+      conf.delete_one({ 'server' => server, 'key' => 'ollama_system' })
+      m.reply("#{m.user.nick}: Ollama system prompt reset to default.")
+      return
+    end
+
     conf.update_one(
       { 'server' => server, 'key' => 'ollama_system' },
       { '$set' => { 'val' => new_sys } },
@@ -694,7 +707,7 @@ class Ollama
     }
 
     res = query_ollama("/api/chat", summary_payload)
-    new_summary = res&.dig('message', 'content')&.strip
+    new_summary = res&.dig('message', 'content')&.strip&.downcase
 
     if new_summary.nil? || new_summary.empty?
       return [false, "model failed to generate summary"]
