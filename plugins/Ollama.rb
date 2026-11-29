@@ -6,12 +6,14 @@ require 'json'
 require 'uri'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+require_relative '../classes/CloudInference.rb'
 
-# Local AI assistant interface connecting to Ollama (`liquid-lfm`).
+# Multi-provider AI assistant interface supporting local Ollama and cloud APIs:
+# - OpenRouter, Google AI Studio (Gemini), Groq, Cerebras, Mistral, NVIDIA NIM, Cohere, Cloudflare
 #
 # Implements the distilled Markus persona (structural thinker, low-entropy truth,
 # strictly lowercase typography), multi-turn conversational context with user
-# attribution, automatic context summarization, and model lifecycle management.
+# attribution, automatic context summarization, model hotswapping, and power-boost mode.
 #
 # @author [0] Core Team
 class Ollama
@@ -23,13 +25,21 @@ class Ollama
   set :prefix, /^:/
 
   @clist = %w{
-    ai ai.models ai.setmodel ai.pull ai.pull.status ai.query ai.system
+    ai ai! ai.boost ai.provider ai.providers ai.models ai.setmodel ai.boost.set
+    ai.key ai.keys ai.pull ai.pull.status ai.query ai.system
     ai.context ai.context.summarize ai.context.limit ai.context.tokens ai.clear
   }
-  @@commands["ai"] = ":ai <prompt> - ask the local Ollama AI model (maintains context with user attribution)"
-  @@commands["ai.models"] = ":ai.models [regex] - (ACL >= 10) list available models (optional regex/keyword filter)"
-  @@commands["ai.setmodel"] = ":ai.setmodel <model> - (ACL >= 50) switch the active Ollama model"
-  @@commands["ai.pull"] = ":ai.pull <model> - (ACL >= 50) pull a new model in the background"
+  @@commands["ai"] = ":ai <prompt> - ask the AI model (maintains context with user attribution)"
+  @@commands["ai!"] = ":ai! <prompt> - (alias: :ai.boost) hotswap into high-power cloud inference for this turn"
+  @@commands["ai.boost"] = ":ai.boost <prompt> - query with high-power cloud inference model"
+  @@commands["ai.boost.set"] = ":ai.boost.set <provider:model> - (ACL >= 50) set preferred power-boost target"
+  @@commands["ai.provider"] = ":ai.provider [<name>] - show active provider or switch provider (e.g. ollama, openrouter, groq, gemini)"
+  @@commands["ai.providers"] = ":ai.providers - list all supported AI providers, ready status, and documentation"
+  @@commands["ai.models"] = ":ai.models [<provider>|regex] - (ACL >= 10) list available/recommended models"
+  @@commands["ai.setmodel"] = ":ai.setmodel [<provider>:]<model> - (ACL >= 50) switch the active model (and optional provider)"
+  @@commands["ai.key"] = ":ai.key set <provider> <key> | :ai.key delete <prov> | :ai.key list | :ai.key env"
+  @@commands["ai.keys"] = ":ai.keys - (ACL >= 10) show status and masked keys for all AI providers"
+  @@commands["ai.pull"] = ":ai.pull <model> - (ACL >= 50) pull a new local Ollama model in background"
   @@commands["ai.pull.status"] = ":ai.pull.status [<model>] - check background download status of models"
   @@commands["ai.query"] = ":ai.query <search> - search the Ollama model registry for downloadable models"
   @@commands["ai.system"] = ":ai.system <instructions> - (ACL >= 50) set AI system prompt"
@@ -41,6 +51,21 @@ class Ollama
 
   match(/ai (.+)/, method: :ask)
   match(/ollama (.+)/, method: :ask)
+
+  match(/ai!\s+(.+)/, method: :ask_boost)
+  match(/ai\.boost\s+(.+)/, method: :ask_boost)
+  match(/ai\.power\s+(.+)/, method: :ask_boost)
+
+  match(/ai\.provider(?:\s+([a-zA-Z0-9_\-]+))?$/, method: :cmd_provider)
+  match(/ai\.providers$/, method: :cmd_providers)
+  match(/ai\.boost\.set\s+(.+)/, method: :cmd_set_boost)
+
+  match(/ai\.key\s+set\s+([a-zA-Z0-9_\-]+)\s+(.+)/, method: :cmd_key_set)
+  match(/ai\.key\s+delete\s+([a-zA-Z0-9_\-]+)/, method: :cmd_key_delete)
+  match(/ai\.key\s+cf\s+([a-zA-Z0-9_\-]+)/, method: :cmd_key_cf)
+  match(/ai\.key\s+env$/, method: :cmd_key_env)
+  match(/ai\.key(?:\s+list)?$/, method: :cmd_key_list)
+  match(/ai\.keys$/, method: :cmd_key_list)
 
   match(/ai\.context$/, method: :show_context)
   match(/ollama\.context$/, method: :show_context)
@@ -95,26 +120,53 @@ class Ollama
     @default_token_limit = 65535
   end
 
-  # Queries the active Ollama AI model with conversational context and user attribution.
-  # Programmatically converts the model's response to lowercase.
+  # Standard user query using active provider and model.
   #
   # @param m [Cinch::Message] The incoming IRC message
   # @param prompt [String] User prompt or question
   # @return [void]
   def ask(m, prompt)
+    ask_with_mode(m, prompt, boost: false)
+  end
+
+  # Power-boost query hotswapping to a high-power cloud model for this turn.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param prompt [String] User prompt or question
+  # @return [void]
+  def ask_boost(m, prompt)
+    ask_with_mode(m, prompt, boost: true)
+  end
+
+  # Core execution pipeline for both standard and boosted AI queries.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param prompt [String] User prompt or question
+  # @param boost [Boolean] Whether to hotswap into high-power cloud model
+  # @return [void]
+  def ask_with_mode(m, prompt, boost: false)
     prompt = prompt.strip
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
     target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
     target_display = m.channel ? m.channel.name : m.user.nick
     context_key = "#{server}:#{target}"
-    model = get_active_model(server)
+
+    if boost
+      provider, model = get_boost_target(server)
+      thinking_note = "#{m.user.nick}: [boost: #{provider}:#{model}] thinking..."
+    else
+      provider = get_active_provider(server)
+      model = get_active_model(server, provider)
+      thinking_note = "#{m.user.nick}: thinking..."
+    end
+
     system_text = get_system_prompt(server)
     max_msgs = get_context_limit(server, target)
     max_toks = get_token_limit(server, target)
 
     user_turn = "#{m.user.nick}: #{prompt}"
 
-    m.reply("#{m.user.nick}: thinking...")
+    m.reply(thinking_note)
 
     Thread.new do
       # 1. Retrieve context state
@@ -123,12 +175,11 @@ class Ollama
         ctx = (@context_state[context_key] ||= { messages: [], summary: nil, summarized_count: 0 })
       end
 
-      # 2. Check auto-compression condition:
-      # If message count or estimated token amount exceeds threshold, summarize older messages
+      # 2. Check auto-compression condition
       est_tokens = context_tokens(ctx, system_text) + estimate_tokens(user_turn)
       if ctx[:messages].length >= max_msgs || est_tokens >= max_toks
-        puts "[Ollama] Context limit reached for #{context_key} (#{ctx[:messages].length} msgs, ~#{est_tokens} tokens). Auto-compressing..."
-        summarize_context!(context_key, server, model, target_display)
+        puts "[AI] Context limit reached for #{context_key} (#{ctx[:messages].length} msgs, ~#{est_tokens} tokens). Auto-compressing..."
+        summarize_context!(context_key, server, provider, model, target_display)
       end
 
       # Re-fetch context after possible summarization
@@ -153,39 +204,25 @@ class Ollama
       messages += history_messages
       messages << { role: "user", content: user_turn }
 
-      payload = {
-        model: model,
-        messages: messages,
-        stream: false,
-        options: {
-          temperature: 0.7,
-          num_predict: 256
-        }
-      }
+      # Execute inference through CloudInference dispatcher
+      success, answer, meta = CloudInference.instance.chat(provider, model, messages)
 
-      # 1. Try /api/chat (standard multi-turn chat endpoint)
-      res = query_ollama("/api/chat", payload)
-      answer = res&.dig('message', 'content')
-
-      # 2. Fallback to /api/generate if /api/chat failed or unsupported
-      if answer.nil? || answer.strip.empty?
-        gen_payload = {
-          model: model,
-          prompt: prompt,
-          system: system_text,
-          stream: false,
-          options: {
-            temperature: 0.7,
-            num_predict: 256
-          }
-        }
-        gen_res = query_ollama("/api/generate", gen_payload)
-        answer = gen_res&.dig('response')
+      # Automatic failover if cloud provider fails and local Ollama is ready
+      if !success && provider != 'ollama' && CloudInference.instance.ready?('ollama')
+        puts "[AI] Primary provider '#{provider}' failed (#{answer}), failing over to local Ollama..."
+        fb_model = get_active_model(server, 'ollama')
+        fb_success, fb_answer, fb_meta = CloudInference.instance.chat('ollama', fb_model, messages)
+        if fb_success
+          m.reply("[failover from #{provider} to ollama:#{fb_model}]")
+          answer = fb_answer
+          success = true
+          model = fb_model
+        end
       end
 
-      if answer.nil? || answer.strip.empty?
+      if !success || answer.nil? || answer.strip.empty?
         exc = Util::Util.instance.getExcuse
-        m.reply("#{m.user.nick}: #{exc} (Ollama model '#{model}' failed to respond)")
+        m.reply("#{m.user.nick}: #{exc} (#{provider}:#{model} error: #{answer || 'no response'})")
         next
       end
 
@@ -205,11 +242,165 @@ class Ollama
       else
         first_lines = lines.take(3)
         first_lines.each { |l| m.reply(l) }
-        paste_link = paste(clean_answer, "AI Response to #{m.user.nick} (#{model})")
+        paste_link = paste(clean_answer, "AI Response to #{m.user.nick} (#{provider}:#{model})")
         if paste_link
           m.reply("Full response: #{paste_link}")
         end
       end
+    end
+  end
+
+  # Show active provider or switch provider
+  def cmd_provider(m, new_provider = nil)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    if new_provider.nil? || new_provider.strip.empty?
+      curr_prov = get_active_provider(server)
+      curr_model = get_active_model(server, curr_prov)
+      ready = CloudInference.instance.ready?(curr_prov)
+      status_str = ready ? "READY" : "NOT CONFIGURED (missing key)"
+      spec = CloudInference::PROVIDERS[curr_prov]
+      name = spec ? spec[:name] : curr_prov
+      m.reply("#{m.user.nick}: active AI provider is #{name} [#{curr_prov}] (#{status_str}) | model: #{curr_model}")
+      return
+    end
+
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required to switch providers)")
+      return
+    end
+
+    prov = new_provider.strip.downcase
+    unless CloudInference::PROVIDERS.key?(prov)
+      m.reply("#{m.user.nick}: unknown provider '#{prov}'. Available: " + CloudInference::PROVIDERS.keys.join(", "))
+      return
+    end
+
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.update_one(
+      { 'server' => server, 'key' => 'ai_provider' },
+      { '$set' => { 'val' => prov } },
+      upsert: true
+    )
+    active_model = get_active_model(server, prov)
+    ready = CloudInference.instance.ready?(prov)
+    ready_note = ready ? "READY" : "WARNING: API key not set yet! Use :ai.key set #{prov} <key>"
+    m.reply("#{m.user.nick}: active provider switched to #{CloudInference::PROVIDERS[prov][:name]} [#{prov}] (#{ready_note}) | model: #{active_model}")
+  end
+
+  # List all supported providers and their readiness status
+  def cmd_providers(m)
+    statuses = CloudInference.instance.provider_statuses
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    curr = get_active_provider(server)
+
+    lines = statuses.map do |st|
+      tag = (st[:id] == curr) ? "[ACTIVE]" : ""
+      ready_tag = st[:ready] ? "[READY]" : "[NO KEY]"
+      "#{st[:id]} (#{st[:name]}): #{ready_tag} #{tag} default: #{st[:default_model]}".strip
+    end
+
+    m.reply("#{m.user.nick}: Supported AI providers:")
+    lines.each { |l| m.reply("  #{l}") }
+    m.reply("#{m.user.nick}: Switch provider: :ai.provider <name> | Set model: :ai.setmodel <provider>:<model> | Keys: :ai.keys")
+  end
+
+  # Set power-boost model target
+  def cmd_set_boost(m, target)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required)")
+      return
+    end
+
+    target = target.strip
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+
+    conf.update_one(
+      { 'server' => server, 'key' => 'ai_boost_model' },
+      { '$set' => { 'val' => target } },
+      upsert: true
+    )
+    m.reply("#{m.user.nick}: AI power-boost target set to '#{target}'. Use :ai! <prompt> to invoke.")
+  end
+
+  # ACL Protected: Configure API key for a provider
+  def cmd_key_set(m, provider, key)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required to configure API keys)")
+      return
+    end
+
+    prov = provider.strip.downcase
+    unless CloudInference::PROVIDERS.key?(prov)
+      m.reply("#{m.user.nick}: unknown provider '#{prov}'. Available: " + CloudInference::PROVIDERS.keys.join(", "))
+      return
+    end
+
+    key = key.strip
+    CloudInference.instance.set_key(prov, key)
+    masked = CloudInference.instance.mask_key(key)
+
+    privacy_note = m.channel ? " [TIP: In the future, send keys via PM or /query to avoid exposing them in channel!]" : ""
+    m.reply("#{m.user.nick}: configured API key for #{CloudInference::PROVIDERS[prov][:name]} (#{masked}).#{privacy_note}")
+  end
+
+  # ACL Protected: Delete API key for a provider
+  def cmd_key_delete(m, provider)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required)")
+      return
+    end
+
+    prov = provider.strip.downcase
+    CloudInference.instance.delete_key(prov)
+    m.reply("#{m.user.nick}: deleted API key for #{prov}.")
+  end
+
+  # ACL Protected: Set Cloudflare Account ID
+  def cmd_key_cf(m, account_id)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required)")
+      return
+    end
+
+    CloudInference.instance.set_cloudflare_account_id(account_id.strip)
+    m.reply("#{m.user.nick}: Cloudflare Account ID configured.")
+  end
+
+  # Show API key configuration status for all providers
+  def cmd_key_list(m)
+    @@levelRequired = 10
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 10+ required to view key status)")
+      return
+    end
+
+    statuses = CloudInference.instance.provider_statuses
+    parts = statuses.map do |st|
+      "#{st[:id]}: #{st[:masked_key]}"
+    end
+    m.reply("#{m.user.nick}: AI API Key Status: " + parts.join(" | "))
+    m.reply("#{m.user.nick}: Configure key: :ai.key set <provider> <key> | Reload .env: :ai.key env")
+  end
+
+  # Reload keys from .env file
+  def cmd_key_env(m)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required)")
+      return
+    end
+
+    loaded = CloudInference.instance.load_env
+    if loaded
+      m.reply("#{m.user.nick}: successfully loaded environment variables from .env file.")
+    else
+      m.reply("#{m.user.nick}: no .env file found or no new variables loaded. (Copy .env.example to .env)")
     end
   end
 
@@ -256,12 +447,13 @@ class Ollama
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
     target_name = m.channel ? m.channel.name : m.user.nick
     context_key = "#{server}:#{target_name.downcase}"
-    model = get_active_model(server)
+    provider = get_active_provider(server)
+    model = get_active_model(server, provider)
 
     m.reply("#{m.user.nick}: compressing conversation context for #{target_name}...")
 
     Thread.new do
-      success, res_or_summary, count = summarize_context!(context_key, server, model, target_name)
+      success, res_or_summary, count = summarize_context!(context_key, server, provider, model, target_name)
       if success
         m.reply("#{m.user.nick}: successfully summarized #{count} message(s) for #{target_name}! New summary: \"#{res_or_summary}\"")
       else
@@ -334,43 +526,59 @@ class Ollama
     m.reply("#{m.user.nick}: cleared AI conversation context for #{target_name} (#{count} message(s) cleared#{summary_info}).")
   end
 
-  # ACL Protected: List models (with optional regex filter)
-  def list_models(m, filter = nil)
+  # ACL Protected: List models (with optional provider or regex filter)
+  def list_models(m, filter_or_prov = nil)
     @@levelRequired = 10
     unless aclcheck(m)
       m.reply("#{m.user.nick}: access denied (level 10+ required to view models)")
       return
     end
 
-    data = query_ollama("/api/tags")
-    if data.nil? || data['models'].nil? || data['models'].empty?
-      m.reply("#{m.user.nick}: could not retrieve model list from Ollama")
-      return
-    end
-
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
-    active = get_active_model(server)
+    curr_prov = get_active_provider(server)
 
-    models = data['models']
-    if filter && !filter.strip.empty?
-      f = filter.strip
-      rxp = f.start_with?("/") && f.end_with?("/") ? Regexp.new(f[1..-2], Regexp::IGNORECASE) : Regexp.new(f, Regexp::IGNORECASE) rescue /#{Regexp.escape(f)}/i
-      models = models.select { |mod| mod['name'].match?(rxp) }
+    target_prov = curr_prov
+    filter = nil
+
+    if filter_or_prov && !filter_or_prov.strip.empty?
+      cand = filter_or_prov.strip.downcase
+      if CloudInference::PROVIDERS.key?(cand)
+        target_prov = cand
+      else
+        filter = filter_or_prov.strip
+      end
     end
 
-    if models.empty?
-      m.reply("#{m.user.nick}: no models matched '#{filter}'.")
-      return
-    end
+    if target_prov == 'ollama'
+      data = query_ollama("/api/tags")
+      models = data&.dig('models') || []
+      active = get_active_model(server, 'ollama')
 
-    model_strs = models.map do |mod|
-      name = mod['name']
-      size = mod.dig('details', 'parameter_size') || 'unknown'
-      tag = (name == active || name.start_with?("#{active}:")) ? "[ACTIVE]" : ""
-      "#{name} (#{size}) #{tag}".strip
-    end
+      if filter && !filter.empty?
+        rxp = filter.start_with?("/") && filter.end_with?("/") ? Regexp.new(filter[1..-2], Regexp::IGNORECASE) : Regexp.new(filter, Regexp::IGNORECASE) rescue /#{Regexp.escape(filter)}/i
+        models = models.select { |mod| mod['name'].match?(rxp) }
+      end
 
-    m.reply("#{m.user.nick}: Ollama models (#{models.length}): " + model_strs.join(" | "))
+      if models.empty?
+        m.reply("#{m.user.nick}: no local Ollama models found#{filter ? " matching '#{filter}'" : ""}.")
+        return
+      end
+
+      model_strs = models.map do |mod|
+        name = mod['name']
+        size = mod.dig('details', 'parameter_size') || 'unknown'
+        tag = (name == active || name.start_with?("#{active}:")) ? "[ACTIVE]" : ""
+        "#{name} (#{size}) #{tag}".strip
+      end
+
+      m.reply("#{m.user.nick}: Ollama models (#{models.length}): " + model_strs.join(" | "))
+    else
+      spec = CloudInference::PROVIDERS[target_prov]
+      active = get_active_model(server, target_prov)
+      recs = spec[:recommended_models] || []
+      recs_str = recs.map { |mod| mod == active ? "#{mod} [ACTIVE]" : mod }.join(" | ")
+      m.reply("#{m.user.nick}: #{spec[:name]} models: #{recs_str} (use :ai.setmodel #{target_prov}:<model>)")
+    end
   end
 
   # Search remote Ollama registry for potential models to download
@@ -393,7 +601,6 @@ class Ollama
 
         if resp.is_a?(Net::HTTPSuccess)
           html = resp.body
-          # Parse model links from ollama.com search page
           matches = html.scan(/<a\s+[^>]*href=["']\/(?:library\/([a-zA-Z0-9_\-\.]+)|([a-zA-Z0-9_\-\.]+\/[a-zA-Z0-9_\-\.]+))["']/)
           found = matches.flatten.compact.uniq.reject { |x| %w[blog download search library].include?(x.downcase) }
 
@@ -429,7 +636,6 @@ class Ollama
         end
         m.reply("#{m.user.nick}: [#{mod}] Status: #{task[:status].upcase} - #{pct}#{bytes_info}")
       else
-        # Check if already installed
         tags = query_ollama("/api/tags")
         installed = tags && tags['models'] && tags['models'].any? { |x| x['name'] == mod || x['name'].start_with?("#{mod}:") }
         if installed
@@ -439,7 +645,6 @@ class Ollama
         end
       end
     else
-      # Summary of all active or recent pulls
       active_list = []
       @pull_mutex.synchronize do
         @pull_tasks.each do |name, t|
@@ -484,31 +689,58 @@ class Ollama
 
     m.reply("#{m.user.nick}: background pull started for '#{model_name}'. Check progress anytime with :ai.pull.status #{model_name}")
 
-    # Run asynchronous background download thread
     Thread.new do
       stream_pull(model_name, channel, m.user.nick)
     end
   end
 
-  # ACL Protected: Set active model
-  def set_model(m, new_model)
+  # ACL Protected: Set active model (supports "provider:model" or "model")
+  def set_model(m, target_spec)
     @@levelRequired = 50
     unless aclcheck(m)
       m.reply("#{m.user.nick}: access denied (level 50+ required to change models)")
       return
     end
 
-    new_model = new_model.strip
+    target_spec = target_spec.strip
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
     conf = Util::Util.instance.getCollection("extendobot", "config")
 
-    conf.update_one(
-      { 'server' => server, 'key' => 'ollama_model' },
-      { '$set' => { 'val' => new_model } },
-      upsert: true
-    )
+    if target_spec.include?(":")
+      prov, mod = target_spec.split(":", 2).map(&:strip)
+      prov = prov.downcase
+      unless CloudInference::PROVIDERS.key?(prov)
+        m.reply("#{m.user.nick}: unknown provider '#{prov}'. See :ai.providers")
+        return
+      end
 
-    m.reply("#{m.user.nick}: active Ollama model updated to '#{new_model}' for #{server}.")
+      conf.update_one(
+        { 'server' => server, 'key' => 'ai_provider' },
+        { '$set' => { 'val' => prov } },
+        upsert: true
+      )
+      conf.update_one(
+        { 'server' => server, 'key' => "ai_model_#{prov}" },
+        { '$set' => { 'val' => mod } },
+        upsert: true
+      )
+      m.reply("#{m.user.nick}: active AI hotswapped to #{CloudInference::PROVIDERS[prov][:name]} model '#{mod}'.")
+    else
+      prov = get_active_provider(server)
+      conf.update_one(
+        { 'server' => server, 'key' => "ai_model_#{prov}" },
+        { '$set' => { 'val' => target_spec } },
+        upsert: true
+      )
+      if prov == 'ollama'
+        conf.update_one(
+          { 'server' => server, 'key' => 'ollama_model' },
+          { '$set' => { 'val' => target_spec } },
+          upsert: true
+        )
+      end
+      m.reply("#{m.user.nick}: active model for #{prov} updated to '#{target_spec}'.")
+    end
   end
 
   # ACL Protected: Set system prompt
@@ -525,7 +757,7 @@ class Ollama
 
     if new_sys.downcase == "reset" || new_sys.downcase == "default"
       conf.delete_one({ 'server' => server, 'key' => 'ollama_system' })
-      m.reply("#{m.user.nick}: Ollama system prompt reset to default.")
+      m.reply("#{m.user.nick}: AI system prompt reset to default.")
       return
     end
 
@@ -535,7 +767,7 @@ class Ollama
       upsert: true
     )
 
-    m.reply("#{m.user.nick}: Ollama system prompt updated.")
+    m.reply("#{m.user.nick}: AI system prompt updated.")
   end
 
   private
@@ -548,7 +780,6 @@ class Ollama
     success = false
     err_msg = nil
 
-    # Handler for line-by-line pull events
     line_handler = lambda do |line|
       next if line.nil? || line.strip.empty?
       begin
@@ -574,12 +805,11 @@ class Ollama
       end
     end
 
-    # Try native streaming via Net::HTTP first
     begin
       uri = URI(url)
       http = Net::HTTP.new(uri.host, uri.port)
       http.open_timeout = 5.0
-      http.read_timeout = 1800.0 # 30 min max for large models
+      http.read_timeout = 1800.0
 
       req = Net::HTTP::Post.new(uri.path, { 'Content-Type' => 'application/json' })
       req.body = JSON.generate(payload)
@@ -590,7 +820,6 @@ class Ollama
         end
       end
     rescue Errno::ECONNREFUSED => e
-      # Fallback to Windows curl.exe bridge if running from WSL without mirrored network
       if File.exist?("/mnt/c/Windows/System32/curl.exe")
         cmd = [
           "/mnt/c/Windows/System32/curl.exe", "-N", "-s", "-X", "POST", url,
@@ -617,7 +846,6 @@ class Ollama
       end
     end
 
-    # Notify requester / channel
     if success
       msg = "[Ollama] Model '#{model_name}' has finished downloading and is now ready to use! (use :ai.setmodel #{model_name})"
     else
@@ -627,10 +855,45 @@ class Ollama
     channel ? channel.send(msg) : puts(msg)
   end
 
-  def get_active_model(server)
+  def get_active_provider(server)
     conf = Util::Util.instance.getCollection("extendobot", "config")
-    row = conf.find({ 'server' => server, 'key' => 'ollama_model' }).first
-    row ? row['val'] : @default_model
+    row = conf.find({ 'server' => server, 'key' => 'ai_provider' }).first
+    row ? row['val'].to_s.downcase : 'ollama'
+  end
+
+  def get_active_model(server, provider = nil)
+    prov = provider ? provider.to_s.downcase : get_active_provider(server)
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    row = conf.find({ 'server' => server, 'key' => "ai_model_#{prov}" }).first
+    row ||= conf.find({ 'server' => server, 'key' => 'ollama_model' }).first if prov == 'ollama'
+    return row['val'] if row && row['val'] && !row['val'].strip.empty?
+
+    spec = CloudInference::PROVIDERS[prov]
+    spec ? spec[:default_model] : @default_model
+  end
+
+  def get_boost_target(server)
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    row = conf.find({ 'server' => server, 'key' => 'ai_boost_model' }).first
+    if row && row['val'] && !row['val'].strip.empty?
+      target = row['val'].strip
+      if target.include?(":")
+        prov, mod = target.split(":", 2)
+        prov = prov.downcase
+        return [prov, mod] if CloudInference.instance.ready?(prov)
+      end
+    end
+
+    # Prioritize fastest/highest capacity available cloud inference
+    priority = %w[groq openrouter gemini cerebras mistral nvidia cohere cloudflare ollama]
+    priority.each do |prov|
+      if CloudInference.instance.ready?(prov)
+        spec = CloudInference::PROVIDERS[prov]
+        return [prov, spec[:default_model]]
+      end
+    end
+
+    ['ollama', @default_model]
   end
 
   def get_system_prompt(server)
@@ -666,8 +929,7 @@ class Ollama
     (total_chars / 3.8).ceil
   end
 
-  # Compresses earlier conversation history into a concise context summary
-  def summarize_context!(context_key, server, model, target_name)
+  def summarize_context!(context_key, server, provider, model, target_name)
     ctx = nil
     to_summarize = []
     keep_messages = []
@@ -676,12 +938,10 @@ class Ollama
       ctx = @context_state[context_key]
       return [false, "context is empty"] if ctx.nil? || (ctx[:messages].empty? && ctx[:summary].nil?)
 
-      # If fewer than 2 messages and already summarized, nothing new
       if ctx[:messages].length <= 2 && ctx[:summary]
         return [false, "not enough new messages to summarize"]
       end
 
-      # Keep recent 2-4 messages for immediate continuity, summarize older portion
       if ctx[:messages].length > 4
         split_point = ctx[:messages].length - 4
         to_summarize = ctx[:messages].take(split_point)
@@ -700,30 +960,22 @@ class Ollama
       convo_text << "#{prefix}#{msg[:content]}\n"
     end
 
-    summary_payload = {
-      model: model,
-      messages: [
-        {
-          role: "system",
-          content: "You are a concise conversation summarizer. Summarize the following IRC conversation segment into 2-3 sentences. Focus on the main topics, user names, key facts, and decisions discussed:"
-        },
-        {
-          role: "user",
-          content: convo_text
-        }
-      ],
-      stream: false,
-      options: {
-        temperature: 0.3,
-        num_predict: 160
+    summary_messages = [
+      {
+        role: "system",
+        content: "You are a concise conversation summarizer. Summarize the following IRC conversation segment into 2-3 sentences. Focus on the main topics, user names, key facts, and decisions discussed:"
+      },
+      {
+        role: "user",
+        content: convo_text
       }
-    }
+    ]
 
-    res = query_ollama("/api/chat", summary_payload)
-    new_summary = res&.dig('message', 'content')&.strip&.downcase
+    success, res_content, _meta = CloudInference.instance.chat(provider, model, summary_messages, temperature: 0.3, max_tokens: 160)
+    new_summary = res_content&.strip&.downcase
 
-    if new_summary.nil? || new_summary.empty?
-      return [false, "model failed to generate summary"]
+    if !success || new_summary.nil? || new_summary.empty?
+      return [false, "model failed to generate summary: #{res_content}"]
     end
 
     count_compressed = to_summarize.length

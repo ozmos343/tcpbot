@@ -1,0 +1,490 @@
+# frozen_string_literal: true
+
+require 'net/http'
+require 'uri'
+require 'json'
+require 'singleton'
+require_relative 'Util'
+
+# Multi-provider cloud and local AI inference engine for [0].
+#
+# Connects to local Ollama and major cloud inference APIs via OpenAI-compatible endpoints:
+# - OpenRouter (Free models router)
+# - Google AI Studio (Gemini 2.0 / 1.5)
+# - GroqCloud (Ultra-low latency Llama 3.3 70B, Mixtral)
+# - Cerebras (Wafer-scale Llama 3.1 70B / 8B)
+# - Mistral AI (Mistral Small, Codestral)
+# - NVIDIA NIM (Llama 3.1 70B, Mixtral 8x22B)
+# - Cohere (Command R / Command R+)
+# - Cloudflare Workers AI
+#
+# Supports persistent database key storage, `.env` file loading, runtime provider
+# hotswapping, and automatic failover.
+#
+# @author [0] Core Team
+class CloudInference
+  include Singleton
+
+  PROVIDERS = {
+    'ollama' => {
+      name: 'Ollama (Local)',
+      type: :ollama,
+      env_key: 'OLLAMA_HOST',
+      default_url: 'http://127.0.0.1:11434',
+      default_model: 'liquid-lfm',
+      recommended_models: %w[liquid-lfm llama3.2 qwen2.5-coder mistral phi3],
+      docs: 'https://ollama.com',
+      auth_header: nil
+    },
+    'openrouter' => {
+      name: 'OpenRouter',
+      type: :openai,
+      env_key: 'OPENROUTER_API_KEY',
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      default_model: 'meta-llama/llama-3.3-70b-instruct:free',
+      recommended_models: %w[
+        meta-llama/llama-3.3-70b-instruct:free
+        deepseek/deepseek-r1:free
+        google/gemini-2.0-flash-exp:free
+        qwen/qwen-2.5-coder-32b-instruct:free
+      ],
+      docs: 'https://openrouter.ai/openrouter/free',
+      extra_headers: {
+        'HTTP-Referer' => 'https://extendobot.irc',
+        'X-Title' => '[0] IRC Bot'
+      }
+    },
+    'gemini' => {
+      name: 'Google AI Studio (Gemini)',
+      type: :openai,
+      env_key: 'GEMINI_API_KEY',
+      alt_env_keys: %w[GOOGLE_API_KEY GEMINI_KEY],
+      endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      default_model: 'gemini-2.0-flash',
+      recommended_models: %w[gemini-2.0-flash gemini-1.5-flash gemini-1.5-pro],
+      docs: 'https://aistudio.google.com/apikey'
+    },
+    'groq' => {
+      name: 'GroqCloud',
+      type: :openai,
+      env_key: 'GROQ_API_KEY',
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      default_model: 'llama-3.3-70b-versatile',
+      recommended_models: %w[llama-3.3-70b-versatile llama-3.1-8b-instant mixtral-8x7b-32768 gemma2-9b-it],
+      docs: 'https://console.groq.com/keys'
+    },
+    'cerebras' => {
+      name: 'Cerebras Inference',
+      type: :openai,
+      env_key: 'CEREBRAS_API_KEY',
+      endpoint: 'https://api.cerebras.ai/v1/chat/completions',
+      default_model: 'llama3.1-70b',
+      recommended_models: %w[llama3.1-70b llama3.1-8b],
+      docs: 'https://inference-docs.cerebras.ai/quickstart'
+    },
+    'mistral' => {
+      name: 'Mistral AI',
+      type: :openai,
+      env_key: 'MISTRAL_API_KEY',
+      endpoint: 'https://api.mistral.ai/v1/chat/completions',
+      default_model: 'mistral-small-latest',
+      recommended_models: %w[mistral-small-latest open-mistral-7b codestral-latest],
+      docs: 'https://docs.mistral.ai'
+    },
+    'nvidia' => {
+      name: 'NVIDIA NIM',
+      type: :openai,
+      env_key: 'NVIDIA_API_KEY',
+      endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+      default_model: 'meta/llama-3.1-70b-instruct',
+      recommended_models: %w[meta/llama-3.1-70b-instruct mistralai/mixtral-8x22b-instruct-v0.1],
+      docs: 'https://build.nvidia.com/settings/api-keys'
+    },
+    'cohere' => {
+      name: 'Cohere',
+      type: :openai,
+      env_key: 'CO_API_KEY',
+      alt_env_keys: %w[COHERE_API_KEY],
+      endpoint: 'https://api.cohere.com/compatibility/v1/chat/completions',
+      default_model: 'command-r-08-2024',
+      recommended_models: %w[command-r-08-2024 command-r-plus-08-2024],
+      docs: 'https://docs.cohere.com'
+    },
+    'cloudflare' => {
+      name: 'Cloudflare Workers AI',
+      type: :cloudflare,
+      env_key: 'CLOUDFLARE_API_KEY',
+      account_env_key: 'CLOUDFLARE_ACCOUNT_ID',
+      default_model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      recommended_models: %w[
+        @cf/meta/llama-3.3-70b-instruct-fp8-fast
+        @cf/meta/llama-3.1-8b-instruct
+        @cf/mistral/mistral-7b-instruct-v0.1
+      ],
+      docs: 'https://developers.cloudflare.com/workers-ai/'
+    }
+  }.freeze
+
+  def initialize
+    load_env
+  end
+
+  # Loads key-value pairs from .env into ENV without overwriting existing environment variables.
+  #
+  # @param file_path [String, nil] Optional path to .env file
+  # @return [Boolean] True if file was loaded, false otherwise
+  def load_env(file_path = nil)
+    file_path ||= File.expand_path(File.join(__dir__, '..', '.env'))
+    return false unless File.exist?(file_path)
+
+    loaded_count = 0
+    File.readlines(file_path).each do |line|
+      line = line.strip
+      next if line.empty? || line.start_with?('#')
+      parts = line.split('=', 2)
+      next unless parts.length == 2
+      key = parts[0].strip
+      val = parts[1].strip
+      val = val[1..-2] if (val.start_with?('"') && val.end_with?('"')) || (val.start_with?("'") && val.end_with?("'"))
+      ENV[key] ||= val
+      loaded_count += 1
+    end
+    loaded_count > 0
+  end
+
+  # Retrieves the active API key for a provider.
+  # Checks SQLite config first, then falls back to ENV variables.
+  #
+  # @param provider [String] Provider name (e.g. "openrouter", "groq")
+  # @return [String, nil] The API key or nil if not configured
+  def get_key(provider)
+    prov = provider.to_s.downcase
+    return nil unless PROVIDERS.key?(prov)
+    return "local" if prov == "ollama"
+
+    # 1. Check SQLite database
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    row = conf.find({ 'key' => "ai_key_#{prov}" }).first
+    if row && row['val'] && !row['val'].strip.empty?
+      return row['val'].strip
+    end
+
+    # 2. Check primary environment variable
+    spec = PROVIDERS[prov]
+    primary_env = spec[:env_key]
+    val = ENV[primary_env]
+    return val.strip if val && !val.strip.empty?
+
+    # 3. Check alternate environment variable keys
+    if spec[:alt_env_keys]
+      spec[:alt_env_keys].each do |alt|
+        val = ENV[alt]
+        return val.strip if val && !val.strip.empty?
+      end
+    end
+
+    nil
+  end
+
+  # Sets and persists an API key in the SQLite database.
+  #
+  # @param provider [String] Provider name
+  # @param key [String] The secret API key
+  # @return [Boolean]
+  def set_key(provider, key)
+    prov = provider.to_s.downcase
+    return false unless PROVIDERS.key?(prov)
+
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.update_one(
+      { 'key' => "ai_key_#{prov}" },
+      { '$set' => { 'server' => 'global', 'val' => key.to_s.strip } },
+      upsert: true
+    )
+    # Also update ENV in running process
+    spec = PROVIDERS[prov]
+    ENV[spec[:env_key]] = key.to_s.strip if spec[:env_key]
+    true
+  end
+
+  # Deletes an API key from the SQLite database.
+  #
+  # @param provider [String] Provider name
+  # @return [Boolean]
+  def delete_key(provider)
+    prov = provider.to_s.downcase
+    return false unless PROVIDERS.key?(prov)
+
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.delete_one({ 'key' => "ai_key_#{prov}" })
+    spec = PROVIDERS[prov]
+    ENV.delete(spec[:env_key]) if spec[:env_key]
+    true
+  end
+
+  # Returns whether a provider is configured and ready to execute queries.
+  #
+  # @param provider [String] Provider name
+  # @return [Boolean]
+  def ready?(provider)
+    prov = provider.to_s.downcase
+    return false unless PROVIDERS.key?(prov)
+    return true if prov == 'ollama'
+
+    key = get_key(prov)
+    return false if key.nil? || key.empty?
+
+    if prov == 'cloudflare'
+      account_id = get_cloudflare_account_id
+      return !account_id.nil? && !account_id.empty?
+    end
+
+    true
+  end
+
+  # Sets the Cloudflare Account ID in SQLite.
+  #
+  # @param account_id [String] Cloudflare Account ID
+  # @return [Boolean]
+  def set_cloudflare_account_id(account_id)
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.update_one(
+      { 'key' => 'ai_cloudflare_account_id' },
+      { '$set' => { 'server' => 'global', 'val' => account_id.to_s.strip } },
+      upsert: true
+    )
+    ENV['CLOUDFLARE_ACCOUNT_ID'] = account_id.to_s.strip
+    true
+  end
+
+  # Retrieves Cloudflare Account ID from database or environment.
+  #
+  # @return [String, nil]
+  def get_cloudflare_account_id
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    row = conf.find({ 'key' => 'ai_cloudflare_account_id' }).first
+    if row && row['val'] && !row['val'].strip.empty?
+      return row['val'].strip
+    end
+    val = ENV['CLOUDFLARE_ACCOUNT_ID']
+    val && !val.strip.empty? ? val.strip : nil
+  end
+
+  # Returns a masked string representation of a secret key (e.g. "sk-or-...a81f").
+  #
+  # @param key [String, nil] The raw secret key
+  # @return [String] Masked representation
+  def mask_key(key)
+    return "[NOT SET]" if key.nil? || key.empty?
+    return "[LOCAL]" if key == "local"
+    return "********" if key.length < 10
+
+    prefix = key[0..4]
+    suffix = key[-4..]
+    "#{prefix}...#{suffix}"
+  end
+
+  # Returns status summary of all providers, including ready status and masked keys.
+  #
+  # @return [Array<Hash>]
+  def provider_statuses
+    PROVIDERS.map do |prov_id, spec|
+      is_ready = ready?(prov_id)
+      key = get_key(prov_id)
+      {
+        id: prov_id,
+        name: spec[:name],
+        ready: is_ready,
+        masked_key: mask_key(key),
+        default_model: spec[:default_model],
+        docs: spec[:docs]
+      }
+    end
+  end
+
+  # Sends a chat completion query to the specified provider.
+  #
+  # @param provider [String] Provider name ("ollama", "openrouter", "groq", etc.)
+  # @param model [String] Target model identifier
+  # @param messages [Array<Hash>] Conversation messages with `role` and `content`
+  # @param options [Hash] Generation options (temperature, max_tokens, etc.)
+  # @return [Array(Boolean, String, Hash)] [success, content_or_error, metadata]
+  def chat(provider, model, messages, options = {})
+    prov = provider.to_s.downcase
+    spec = PROVIDERS[prov]
+    return [false, "unknown AI provider '#{provider}'", {}] unless spec
+
+    unless ready?(prov)
+      return [false, "provider '#{prov}' is not configured (missing #{spec[:env_key]})", {}]
+    end
+
+    case spec[:type]
+    when :ollama
+      chat_ollama(model, messages, options)
+    when :openai
+      chat_openai_compatible(prov, spec, model, messages, options)
+    when :cloudflare
+      chat_cloudflare(model, messages, options)
+    else
+      [false, "unsupported provider type for '#{prov}'", {}]
+    end
+  end
+
+  private
+
+  # Executes a query against local Ollama.
+  def chat_ollama(model, messages, options)
+    base_url = ENV['OLLAMA_HOST'] || "http://127.0.0.1:11434"
+    base_url = "http://#{base_url}" unless base_url.start_with?("http")
+    url = "#{base_url}/api/chat"
+
+    payload = {
+      model: model,
+      messages: messages,
+      stream: false,
+      options: {
+        temperature: options[:temperature] || 0.7,
+        num_predict: options[:max_tokens] || 384
+      }
+    }
+
+    begin
+      uri = URI(url)
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.open_timeout = 3.0
+      http.read_timeout = 120.0
+
+      req = Net::HTTP::Post.new(uri.path, { 'Content-Type' => 'application/json' })
+      req.body = JSON.generate(payload)
+      res = http.request(req)
+
+      if res.is_a?(Net::HTTPSuccess)
+        data = JSON.parse(res.body)
+        content = data.dig('message', 'content')
+        return [true, content, { provider: 'ollama', model: model }] if content && !content.empty?
+      end
+
+      # Fallback to /api/generate
+      gen_url = "#{base_url}/api/generate"
+      gen_uri = URI(gen_url)
+      system_msg = messages.detect { |m| m[:role] == 'system' || m['role'] == 'system' }
+      last_user = messages.reverse.detect { |m| m[:role] == 'user' || m['role'] == 'user' }
+      gen_payload = {
+        model: model,
+        prompt: last_user ? (last_user[:content] || last_user['content']) : "",
+        system: system_msg ? (system_msg[:content] || system_msg['content']) : nil,
+        stream: false,
+        options: {
+          temperature: options[:temperature] || 0.7,
+          num_predict: options[:max_tokens] || 384
+        }
+      }
+      gen_req = Net::HTTP::Post.new(gen_uri.path, { 'Content-Type' => 'application/json' })
+      gen_req.body = JSON.generate(gen_payload)
+      gen_res = http.request(gen_req)
+
+      if gen_res.is_a?(Net::HTTPSuccess)
+        gen_data = JSON.parse(gen_res.body)
+        content = gen_data['response']
+        return [true, content, { provider: 'ollama', model: model }] if content && !content.empty?
+      end
+
+      [false, "Ollama returned empty response (HTTP #{res.code})", {}]
+    rescue Errno::ECONNREFUSED, Net::OpenTimeout => e
+      # Fallback to Windows curl if running under WSL
+      if File.exist?("/mnt/c/Windows/System32/curl.exe")
+        target_url = "http://127.0.0.1:11434/api/chat"
+        cmd = [
+          "/mnt/c/Windows/System32/curl.exe", "-s", "-X", "POST", target_url,
+          "-H", "Content-Type: application/json",
+          "-d", JSON.generate(payload)
+        ]
+        out = IO.popen(cmd, &:read)
+        data = JSON.parse(out) rescue nil
+        content = data&.dig('message', 'content')
+        return [true, content, { provider: 'ollama', model: model }] if content && !content.empty?
+      end
+      [false, "Could not connect to Ollama daemon (#{e.message})", {}]
+    rescue => e
+      [false, "Ollama request error: #{e.message}", {}]
+    end
+  end
+
+  # Executes a chat query against any OpenAI-compatible cloud endpoint.
+  def chat_openai_compatible(prov_id, spec, model, messages, options)
+    endpoint = spec[:endpoint]
+    key = get_key(prov_id)
+    return [false, "missing API key for #{spec[:name]}", {}] if key.nil? || key.empty?
+
+    # Standardize messages format
+    formatted_messages = messages.map do |m|
+      {
+        role: (m[:role] || m['role']).to_s,
+        content: (m[:content] || m['content']).to_s
+      }
+    end
+
+    payload = {
+      model: model,
+      messages: formatted_messages,
+      temperature: options[:temperature] || 0.7,
+      max_tokens: options[:max_tokens] || 512
+    }
+
+    uri = URI(endpoint)
+    begin
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.use_ssl = (uri.scheme == 'https')
+      http.open_timeout = 8.0
+      http.read_timeout = 90.0
+
+      req = Net::HTTP::Post.new(uri.request_uri)
+      req['Content-Type'] = 'application/json'
+      req['Authorization'] = "Bearer #{key}"
+
+      # Apply provider-specific headers (e.g. OpenRouter attribution headers)
+      if spec[:extra_headers]
+        spec[:extra_headers].each { |h, v| req[h] = v }
+      end
+
+      req.body = JSON.generate(payload)
+      res = http.request(req)
+
+      if res.is_a?(Net::HTTPSuccess)
+        data = JSON.parse(res.body)
+        content = data.dig('choices', 0, 'message', 'content')
+        if content && !content.strip.empty?
+          usage = data['usage'] || {}
+          return [true, content.strip, { provider: prov_id, model: model, usage: usage }]
+        else
+          return [false, "#{spec[:name]} returned empty content", {}]
+        end
+      elsif res.code == '429'
+        return [false, "#{spec[:name]} rate limit reached (HTTP 429)", { error_code: 429 }]
+      elsif res.code == '401' || res.code == '403'
+        return [false, "#{spec[:name]} authentication failed (HTTP #{res.code}) - check your API key", { error_code: res.code.to_i }]
+      else
+        body_snippet = res.body.to_s.slice(0, 200)
+        return [false, "#{spec[:name]} error: HTTP #{res.code} (#{body_snippet})", { error_code: res.code.to_i }]
+      end
+    rescue Net::OpenTimeout, Net::ReadTimeout => e
+      [false, "#{spec[:name]} request timed out (#{e.message})", { timeout: true }]
+    rescue => e
+      [false, "#{spec[:name]} connection error: #{e.message}", {}]
+    end
+  end
+
+  # Executes a query against Cloudflare Workers AI.
+  def chat_cloudflare(model, messages, options)
+    account_id = get_cloudflare_account_id
+    key = get_key('cloudflare')
+
+    return [false, "missing CLOUDFLARE_ACCOUNT_ID", {}] if account_id.nil? || account_id.empty?
+    return [false, "missing CLOUDFLARE_API_KEY", {}] if key.nil? || key.empty?
+
+    endpoint = "https://api.cloudflare.com/client/v4/accounts/#{account_id}/ai/v1/chat/completions"
+    spec = PROVIDERS['cloudflare']
+
+    chat_openai_compatible('cloudflare', spec.merge(endpoint: endpoint), model, messages, options)
+  end
+end
