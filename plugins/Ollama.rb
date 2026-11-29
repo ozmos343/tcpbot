@@ -325,8 +325,18 @@ class Ollama
         calls.each do |call|
           fn = call['function'] || {}
           fn_name = fn['name'].to_s.strip
-          raw_args = fn['arguments'] || "{}"
-          fn_args = JSON.parse(raw_args) rescue { 'command' => raw_args }
+          raw_args = fn['arguments'] || {}
+          fn_args = if raw_args.is_a?(Hash)
+                      raw_args
+                    elsif raw_args.is_a?(String)
+                      begin
+                        JSON.parse(raw_args)
+                      rescue
+                        { 'command' => raw_args }
+                      end
+                    else
+                      {}
+                    end
 
           preview = format_tool_preview(fn_name, fn_args)
           m.reply("\x0314🔧 [tool: #{fn_name}(#{preview})]\x0F")
