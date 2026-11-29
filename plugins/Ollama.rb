@@ -261,25 +261,50 @@ class Ollama
         user: m.user.nick
       )
 
-      # Automatic failover if cloud provider fails and local Ollama is ready
-      if !success && provider != 'ollama' && CloudInference.instance.ready?('ollama')
-        puts "[AI] Primary provider '#{provider}' failed (#{answer}), failing over to local Ollama..."
-        fb_model = get_active_model(server, 'ollama')
-        fb_success, fb_answer, fb_meta = CloudInference.instance.chat(
-          'ollama',
-          fb_model,
-          messages,
-          tools: active_tools,
-          server: server,
-          channel: target_display,
-          user: m.user.nick
-        )
-        if fb_success
-          m.reply("[failover from #{provider} to ollama:#{fb_model}]")
-          answer = fb_answer
-          meta = fb_meta
-          success = true
-          model = fb_model
+      # Automatic cascading failover if initial provider fails
+      if !success
+        attempted = [provider.to_s.downcase]
+        failover_priority = %w[groq cloudflare cohere openrouter gemini cerebras mistral nvidia ollama]
+
+        failover_priority.each do |cand_prov|
+          break if success
+          next if attempted.include?(cand_prov)
+          next unless CloudInference.instance.ready?(cand_prov)
+          next unless TokenLedger.instance.available_for_rotation?(cand_prov)
+
+          cand_model = if cand_prov == 'ollama'
+                         get_active_model(server, 'ollama')
+                       else
+                         cand_spec = CloudInference::PROVIDERS[cand_prov]
+                         cand_spec ? cand_spec[:default_model] : nil
+                       end
+          next unless cand_model
+
+          puts "[AI] Primary provider '#{provider}' failed (#{answer}). Cascading failover to #{cand_prov}:#{cand_model}..."
+          m.reply("[failover: #{provider} failed -> #{cand_prov}:#{cand_model}]")
+
+          attempted << cand_prov
+
+          fb_success, fb_answer, fb_meta = CloudInference.instance.chat(
+            cand_prov,
+            cand_model,
+            messages,
+            tools: active_tools,
+            server: server,
+            channel: target_display,
+            user: m.user.nick
+          )
+
+          if fb_success
+            provider = cand_prov
+            model = cand_model
+            answer = fb_answer
+            meta = fb_meta
+            success = true
+            break
+          else
+            puts "[AI] Failover attempt with #{cand_prov}:#{cand_model} also failed (#{fb_answer})"
+          end
         end
       end
 
@@ -1175,7 +1200,7 @@ class Ollama
     end
 
     # Prioritize fastest/highest capacity available cloud inference with available quota
-    priority = %w[groq openrouter gemini cerebras mistral nvidia cohere cloudflare]
+    priority = %w[groq cloudflare cohere openrouter gemini cerebras mistral nvidia]
     priority.each do |prov|
       if CloudInference.instance.ready?(prov) && TokenLedger.instance.available_for_rotation?(prov)
         spec = CloudInference::PROVIDERS[prov]

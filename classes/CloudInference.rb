@@ -119,7 +119,7 @@ class CloudInference
       default_model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
       recommended_models: %w[
         @cf/meta/llama-3.3-70b-instruct-fp8-fast
-        @cf/meta/llama-3.1-8b-instruct
+        @cf/meta/llama-3.2-3b-instruct
         @cf/mistral/mistral-7b-instruct-v0.1
       ],
       docs: 'https://developers.cloudflare.com/workers-ai/'
@@ -548,6 +548,7 @@ class CloudInference
 
       req = Net::HTTP::Post.new(uri.request_uri)
       req['Content-Type'] = 'application/json'
+      req['User-Agent'] = '[0] IRC Daemon / extendobot 1.0'
       req['Authorization'] = "Bearer #{key}"
 
       # Apply provider-specific headers (e.g. OpenRouter attribution headers)

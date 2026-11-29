@@ -75,9 +75,11 @@ class TokenLedger
       [now, server.to_s, channel.to_s, user.to_s, prov, model.to_s, prompt_tokens.to_i, completion_tokens.to_i, tot, cost.to_f, status.to_s]
     )
 
-    # If rate-limited (HTTP 429), place provider in 1-hour cooldown
+    # If rate-limited (HTTP 429) or missing model (HTTP 404), place provider in cooldown
     if status == 'rate_limited' || status.to_s.include?('429')
       trigger_cooldown(prov, 3600, reason: "HTTP 429 Rate Limit")
+    elsif status.to_s.include?('404')
+      trigger_cooldown(prov, 600, reason: "HTTP 404 Model Not Found")
     end
 
     @db.last_insert_row_id
@@ -130,8 +132,8 @@ class TokenLedger
   # @param boost [Boolean] Whether selecting for power-boost mode
   # @return [Array(String, String)] [next_provider, default_model]
   def next_rotation_provider(current: nil, boost: false)
-    # Priority list of cloud providers
-    candidates = %w[groq openrouter gemini cerebras mistral nvidia cohere cloudflare]
+    # Priority list of cloud providers (verified active providers prioritized)
+    candidates = %w[groq cloudflare cohere openrouter gemini cerebras mistral nvidia]
     candidates.delete(current.to_s.downcase) if current
 
     # Pick first ready and unexhausted cloud provider
