@@ -5,6 +5,7 @@ require 'uri'
 require 'json'
 require 'singleton'
 require_relative 'Util'
+require_relative 'TokenLedger'
 
 # Multi-provider cloud and local AI inference engine for [0].
 #
@@ -318,7 +319,7 @@ class CloudInference
       return [false, "provider '#{prov}' is not configured (missing #{spec[:env_key]})", {}]
     end
 
-    case spec[:type]
+    success, content_or_error, meta = case spec[:type]
     when :ollama
       chat_ollama(model, messages, options)
     when :openai
@@ -328,6 +329,49 @@ class CloudInference
     else
       [false, "unsupported provider type for '#{prov}'", {}]
     end
+
+    meta ||= {}
+
+    # Audit token usage in TokenLedger
+    begin
+      usage = meta[:usage] || {}
+      prompt_tok = usage['prompt_tokens'] || estimate_tokens(messages.map { |m| m[:content] || m['content'] }.join(" "))
+      compl_tok = usage['completion_tokens'] || (success ? estimate_tokens(content_or_error) : 0)
+      tot_tok = usage['total_tokens'] || (prompt_tok + compl_tok)
+
+      status_str = if success
+                     'success'
+                   elsif meta[:error_code] == 429
+                     'rate_limited'
+                   else
+                     "error_#{meta[:error_code] || 'generic'}"
+                   end
+
+      TokenLedger.instance.record(
+        server: options[:server] || 'global',
+        channel: options[:channel] || 'pm',
+        user: options[:user] || 'system',
+        provider: prov,
+        model: model,
+        prompt_tokens: prompt_tok,
+        completion_tokens: compl_tok,
+        total_tokens: tot_tok,
+        status: status_str
+      )
+    rescue => e
+      puts "[CloudInference] Ledger logging error: #{e}"
+    end
+
+    [success, content_or_error, meta]
+  end
+
+  # Estimates token count from text using standard 3.8 chars/token ratio.
+  #
+  # @param text [String, nil] Input text
+  # @return [Integer] Estimated tokens
+  def estimate_tokens(text)
+    return 0 if text.nil? || text.empty?
+    (text.length / 3.8).ceil
   end
 
   private

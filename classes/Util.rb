@@ -383,6 +383,33 @@ module Util
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           string TEXT UNIQUE NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS ai_usage_ledger (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          timestamp INTEGER NOT NULL,
+          server TEXT NOT NULL,
+          channel TEXT NOT NULL,
+          user TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          prompt_tokens INTEGER DEFAULT 0,
+          completion_tokens INTEGER DEFAULT 0,
+          total_tokens INTEGER DEFAULT 0,
+          cost REAL DEFAULT 0.0,
+          status TEXT DEFAULT 'success'
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_quotas (
+          provider TEXT PRIMARY KEY,
+          daily_tokens INTEGER DEFAULT 0,
+          daily_requests INTEGER DEFAULT 0,
+          monthly_tokens INTEGER DEFAULT 0,
+          paused INTEGER DEFAULT 0,
+          cooldown_until INTEGER DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_provider_time ON ai_usage_ledger(provider, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_user ON ai_usage_ledger(user);
       SQL
 
       # Seed default excuses if empty

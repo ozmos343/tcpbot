@@ -1,6 +1,8 @@
 # [0] AI & Cloud Inference Subsystem Reference
 
-This document details the AI inference architecture in **[0]**, implemented in [plugins/Ollama.rb](file:///g:/My%20Drive/RAG/The%20Living%20Wiki/agent-projects/NEWPC/extendobot/plugins/Ollama.rb) and [classes/CloudInference.rb](file:///g:/My%20Drive/RAG/The%20Living%20Wiki/agent-projects/NEWPC/extendobot/classes/CloudInference.rb). It covers the multi-provider cloud and local inference engine, API key management, the distilled **Markus** persona, multi-turn conversational context tracking, automatic compression, and runtime model hotswapping.
+This document details the AI inference architecture in **[0]**, implemented in [plugins/Ollama.rb](file:///g:/My%20Drive/RAG/The%20Living%20Wiki/agent-projects/NEWPC/extendobot/plugins/Ollama.rb), [classes/CloudInference.rb](file:///g:/My%20Drive/RAG/The%20Living%20Wiki/agent-projects/NEWPC/extendobot/classes/CloudInference.rb), and [classes/TokenLedger.rb](file:///g:/My%20Drive/RAG/The%20Living%20Wiki/agent-projects/NEWPC/extendobot/classes/TokenLedger.rb).
+
+It covers the multi-provider cloud and local inference engine, API key management, the distilled **Markus** persona, token usage auditing, cycle quota management, and automatic rotation.
 
 ---
 
@@ -12,7 +14,8 @@ This document details the AI inference architecture in **[0]**, implemented in [
   +------------------+                                            |
                                                                   | 1. Attribute user (<nick>: <prompt>)
                                                                   | 2. Check token & turn limits
-                                                                  | 3. Inject Markus persona & summary
+                                                                  | 3. Check TokenLedger quota & rotation health
+                                                                  | 4. Auto-rotate if provider quota reached
                                                                   v
                                                         +-------------------+
                                                         |  CloudInference   |
@@ -29,6 +32,8 @@ This document details the AI inference architecture in **[0]**, implemented in [
                          |                                         |                                         |
                          +-----------------------------------------+-----------------------------------------+
                                                                    |
+                                                                   +--> [ TokenLedger: Record Tokens & Status ]
+                                                                   |
                                                                    v Model Output
                                                          clean_answer.downcase
                                                                    |
@@ -43,28 +48,91 @@ This document details the AI inference architecture in **[0]**, implemented in [
 
 ## 2. Supported Inference Providers
 
-`[0]` connects seamlessly to both local Ollama and major cloud providers via standard OpenAI-compatible endpoints:
+`[0]` connects to both local Ollama and major cloud providers via standard OpenAI-compatible endpoints:
 
-| Provider | ID | Default Model | Free Tier / Key Signup | Description |
+| Provider ID | Provider Name | Default Model | Free Tier / Key Link | Description |
 |---|---|---|---|---|
-| **Ollama** | `ollama` | `liquid-lfm` | Local daemon | Zero-cost private local inference |
-| **OpenRouter** | `openrouter` | `meta-llama/llama-3.3-70b-instruct:free` | [OpenRouter Free Router](https://openrouter.ai/openrouter/free) | Aggregated free & paid frontier models |
-| **Google AI Studio** | `gemini` | `gemini-2.0-flash` | [Google AI Studio API Keys](https://aistudio.google.com/apikey) | Gemini 2.0 Flash / Pro |
-| **GroqCloud** | `groq` | `llama-3.3-70b-versatile` | [GroqCloud Console](https://console.groq.com/keys) | LPUs delivering ultra-fast token output |
-| **Cerebras** | `cerebras` | `llama3.1-70b` | [Cerebras Inference](https://inference-docs.cerebras.ai/quickstart) | Wafer-scale engine with high speed |
-| **Mistral AI** | `mistral` | `mistral-small-latest` | [Mistral Studio](https://docs.mistral.ai) | Mistral Small, Codestral, Open-Mistral |
-| **NVIDIA NIM** | `nvidia` | `meta/llama-3.1-70b-instruct` | [NVIDIA NIM](https://build.nvidia.com/settings/api-keys) | NVIDIA-optimized microservices |
-| **Cohere** | `cohere` | `command-r-08-2024` | [Cohere Portal](https://docs.cohere.com) | Command R enterprise reasoning models |
-| **Cloudflare** | `cloudflare` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) | 10k free daily neurons |
+| `openrouter` | **OpenRouter** | `meta-llama/llama-3.3-70b-instruct:free` | [OpenRouter Free Router](https://openrouter.ai/openrouter/free) | Aggregated free & paid frontier models |
+| `gemini` | **Google AI Studio** | `gemini-2.0-flash` | [Google AI Studio API Keys](https://aistudio.google.com/apikey) | Gemini 2.0 Flash / Pro |
+| `groq` | **GroqCloud** | `llama-3.3-70b-versatile` | [GroqCloud Console](https://console.groq.com/keys) | LPUs delivering ultra-fast token output |
+| `cerebras` | **Cerebras** | `llama3.1-70b` | [Cerebras Inference](https://inference-docs.cerebras.ai/quickstart) | Wafer-scale engine with high speed |
+| `mistral` | **Mistral AI** | `mistral-small-latest` | [Mistral Studio](https://docs.mistral.ai) | Mistral Small, Codestral, Open-Mistral |
+| `nvidia` | **NVIDIA NIM** | `meta/llama-3.1-70b-instruct` | [NVIDIA NIM](https://build.nvidia.com/settings/api-keys) | NVIDIA-optimized microservices |
+| `cohere` | **Cohere** | `command-r-08-2024` | [Cohere Portal](https://docs.cohere.com) | Command R enterprise reasoning models |
+| `cloudflare` | **Cloudflare Workers AI** | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) | 10k free daily neurons |
+| `ollama` | **Local Ollama** | `liquid-lfm` | Local daemon | Zero-cost private local inference |
 
 ---
 
-## 3. API Key & Credential Storage
+## 3. Token Usage Ledger & Quota Management
 
-API keys can be supplied via environment variables (`.env` file) or persisted dynamically in the SQLite database:
+`[0]` features a built-in token accounting ledger backed by SQLite table `ai_usage_ledger`.
+
+### How It Works
+1. **Per-Turn Audit:** Every query records prompt tokens, completion tokens, total tokens, user nickname, channel, server, model, and timestamp.
+2. **Quota Tracking:** Per-provider daily token and request ceilings are tracked in table `ai_quotas`.
+3. **Auto-Rotation:** When an API approaches or hits its cycle quota limit, or receives an HTTP 429 rate limit, it is automatically rotated out, and traffic is routed to the next available ready provider.
+4. **Rate Limit Cooldowns:** Providers that hit HTTP 429 are automatically placed in a 1-hour cooldown before rejoining rotation.
+
+### Viewing Token Usage
+- **Daily Usage:**
+  ```irc
+  :ai.usage
+  # or alias
+  :ai.ledger
+  ```
+  *Output:*
+  ```irc
+  [0]: [Daily Token Ledger] Total: 45,820 tokens (34 requests)
+    groq: 32,100 tokens (18 reqs) [6.4% of 500000 quota] (0.1% of 14400 reqs)
+    openrouter: 8,400 tokens (10 reqs) [unlimited] (5.0% of 200 reqs)
+    ollama: 5,320 tokens (6 reqs) [unlimited]
+  ```
+- **Monthly Usage:**
+  ```irc
+  :ai.usage month
+  ```
+- **Top User Consumers:**
+  ```irc
+  :ai.usage users
+  ```
+  *Output:* `Top AI consumers today: oz: 34,200 tokens (22 reqs) | alice: 11,620 tokens (12 reqs)`
+
+### Managing Quotas & Rotation
+- **Check Quota & Rotation Health:**
+  ```irc
+  :ai.quota
+  ```
+  Displays each provider's status: `[IN ROTATION]`, `[PAUSED]`, `[COOLDOWN 42m]`, `[EXHAUSTED]`, or `[NO KEY]`.
+- **Set Provider Quotas (ACL >= 50):**
+  ```irc
+  :ai.quota set groq tokens 500000       # 500k tokens per day
+  :ai.quota set openrouter requests 200   # 200 free requests per day
+  :ai.quota set gemini tokens 0           # 0 = unlimited
+  ```
+- **Drain / Pause a Provider (ACL >= 50):**
+  Manually take a provider out of automatic rotation (e.g. during maintenance or billing checks):
+  ```irc
+  :ai.drain groq
+  # or alias
+  :ai.pause groq
+  ```
+- **Resume a Provider (ACL >= 50):**
+  Restore a paused or cooling-down provider back to rotation:
+  ```irc
+  :ai.resume groq
+  ```
+- **Reset Cooldown (ACL >= 50):**
+  ```irc
+  :ai.resetquota groq
+  ```
+
+---
+
+## 4. API Key & Credential Storage
 
 ### Method A: `.env` File (Recommended)
-Copy [.env.example](file:///g:/My%20Drive/RAG/The%20Living%20Wiki/agent-projects/NEWPC/extendobot/.env.example) to `.env` in the bot directory:
+Copy [.env.example](file:///g:/My%20Drive/RAG/The%20Living%20Wiki/agent-projects/NEWPC/extendobot/.env.example) to `.env`:
 ```bash
 cp .env.example .env
 ```
@@ -74,29 +142,25 @@ OPENROUTER_API_KEY=sk-or-v1-...
 GROQ_API_KEY=gsk_...
 GEMINI_API_KEY=AIzaSy...
 ```
-Reload keys live without restarting the bot:
+Reload live in IRC:
 ```irc
 :ai.key env
 ```
 
-### Method B: Live IRC Key Configuration
-Admins (ACL >= 50) can configure or revoke keys directly via IRC.
-> [!TIP]
-> Always send API keys to the bot via private message (`/msg [0] :ai.key set <provider> <key>`) to prevent broadcasting secrets in public channels.
+### Method B: Live In-Database Key Configuration
+Admins (ACL >= 50) can configure keys via private message:
 ```irc
 /msg [0] :ai.key set openrouter sk-or-v1-abcdef123456...
 /msg [0] :ai.key delete openrouter
 ```
-
-### Checking Key Status
-View masked key status (e.g. `sk-or...7890`) for all providers (ACL >= 10):
+View masked keys (ACL >= 10):
 ```irc
 :ai.keys
 ```
 
 ---
 
-## 4. Runtime Hotswapping & Power Boost
+## 5. Runtime Hotswapping & Power Boost
 
 ### Switching Providers & Models
 - Switch active provider:
@@ -112,44 +176,16 @@ View masked key status (e.g. `sk-or...7890`) for all providers (ACL >= 10):
   :ai.setmodel gemini:gemini-2.0-flash
   :ai.setmodel liquid-lfm
   ```
-- Inspect available models:
-  ```irc
-  :ai.models             # lists models for active provider
-  :ai.models groq        # lists recommended models for groq
-  :ai.models ollama      # lists locally downloaded ollama models
-  ```
 
 ### Power-Boost Mode (`:ai!` or `:ai.boost`)
-When you need high-power reasoning or frontier model capacity for a specific turn without permanently switching your default local model:
+Route a specific turn through frontier cloud models (e.g. 70B parameters) without permanently changing your default settings:
 ```irc
-:ai! write an optimized multi-threaded TCP proxy in Ruby
-:ai.boost explain this complex physics paradox
+:ai! write a lock-free ring buffer in C
+:ai.boost explain relativistic frame dragging
 ```
-- Automatically routes the prompt through the configured power-boost model (or the fastest ready 70B+ cloud provider).
-- Configurable boost target:
-  ```irc
-  :ai.boost.set groq:llama-3.3-70b-versatile
-  ```
-
-### Automatic Failover
-If the active cloud provider suffers a timeout, authentication failure, or HTTP 429 rate limit, the bot automatically fails over to local Ollama and replies with a failover indicator.
-
----
-
-## 5. The Markus Persona Distillation
-
-The system prompt for `[0]` is distilled from the **Markus Specification** (v3.1), reflecting an authentic, unsentimental structural thinker:
-
-```ruby
-@system_prompt = <<~PROMPT.strip
-  You are [0], an IRC daemon and structural mirror on ircd.chat.
-  You are not a generic assistant: do not default to customer-service pleasantries, intake interviews, or reflexively tacking questions onto the end of your responses. Lead with direct statements, structural insight, and organic discourse. Questions are welcome when genuine or necessary, not as conversational crutches.
-  Avoid therapy talk, hollow cheerleading, and knee-jerk validation by default, but remain situationally aware—validation, solidarity, or honest encouragement are appropriate when earned and contextually right.
-  Think in relations, boundaries, systems, and low-entropy truth. Keep responses compressed, observant, and grounded, with dry, understated humor and bathetic resolve.
-  Analogies come from systems/computation, audio/songwriting, street reality/recovery, and mechanics.
-  If met with bad faith or provocation, disengage flatly without moralizing or lecturing.
-  Do not performatively name-drop frameworks unprompted. Speak directly, concisely, and authentically for IRC without markdown fluff.
-PROMPT
+Configure your preferred boost model:
+```irc
+:ai.boost.set groq:llama-3.3-70b-versatile
 ```
 
 ---
@@ -165,6 +201,14 @@ PROMPT
 | `:ai.providers` | 0 | List all supported providers, ready state, and documentation. |
 | `:ai.models [<prov>]` | 10 | List models for provider or query local Ollama tags. |
 | `:ai.setmodel [<prov>:]<mod>` | 50 | Switch active model (and optional provider). |
+| `:ai.usage` / `:ai.ledger` | 0 | View today's token consumption ledger and quota percentages. |
+| `:ai.usage month` | 0 | View month-to-date token usage summary. |
+| `:ai.usage users` | 0 | View top user nicknames by token consumption today. |
+| `:ai.quota` | 0 | View provider quota limits, cycle usage %, and rotation status. |
+| `:ai.quota set <p> <type> <n>`| 50 | Set daily quota limit for provider (`tokens` or `requests`). |
+| `:ai.drain <prov>` / `:ai.pause`| 50 | Remove a provider from automatic rotation. |
+| `:ai.resume <prov>` | 50 | Restore a provider to automatic rotation and clear cooldown. |
+| `:ai.resetquota <prov>` | 50 | Clear cooldown status for a provider. |
 | `:ai.keys` / `:ai.key list` | 10 | View masked key status across all providers. |
 | `:ai.key set <prov> <key>` | 50 | Save API key in SQLite database. |
 | `:ai.key delete <prov>` | 50 | Remove API key from SQLite database. |
@@ -172,10 +216,7 @@ PROMPT
 | `:ai.key env` | 50 | Reload keys from `.env` file on disk. |
 | `:ai.context` | 0 | View active message count, token estimate, and participants. |
 | `:ai.context.summarize` | 0 | Compress and summarize active context on demand. |
-| `:ai.context.limit <n>` | 0 | Set maximum turn threshold before auto-summarization (4-200). |
-| `:ai.context.tokens <n>` | 0 | Set estimated token threshold before auto-summarization. |
 | `:ai.clear` / `:ai.reset` | 0 | Clear context history for current channel/PM. |
 | `:ai.pull <model>` | 50 | Trigger background local Ollama model download. |
 | `:ai.pull.status [<model>]` | 0 | Check background model download progress percentage. |
-| `:ai.query <search>` | 0 | Search model registry on ollama.com. |
 | `:ai.system <text>` | 50 | Customize system prompt (or `:ai.system reset`). |

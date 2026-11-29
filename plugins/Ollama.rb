@@ -7,13 +7,16 @@ require 'uri'
 require 'open-uri'
 require_relative '../classes/Util.rb'
 require_relative '../classes/CloudInference.rb'
+require_relative '../classes/TokenLedger.rb'
 
 # Multi-provider AI assistant interface supporting local Ollama and cloud APIs:
 # - OpenRouter, Google AI Studio (Gemini), Groq, Cerebras, Mistral, NVIDIA NIM, Cohere, Cloudflare
 #
-# Implements the distilled Markus persona (structural thinker, low-entropy truth,
-# strictly lowercase typography), multi-turn conversational context with user
-# attribution, automatic context summarization, model hotswapping, and power-boost mode.
+# Implements:
+# - Distilled Markus persona (structural thinker, low-entropy truth, lowercase typography)
+# - Multi-turn conversational context with user attribution & auto-compression
+# - Dynamic model & provider hotswapping and power-boost mode (:ai!)
+# - Token usage audit ledger and cycle quota tracking with auto-rotation
 #
 # @author [0] Core Team
 class Ollama
@@ -26,8 +29,8 @@ class Ollama
 
   @clist = %w{
     ai ai! ai.boost ai.provider ai.providers ai.models ai.setmodel ai.boost.set
-    ai.key ai.keys ai.pull ai.pull.status ai.query ai.system
-    ai.context ai.context.summarize ai.context.limit ai.context.tokens ai.clear
+    ai.usage ai.quota ai.drain ai.resume ai.key ai.keys ai.pull ai.pull.status
+    ai.query ai.system ai.context ai.context.summarize ai.context.limit ai.context.tokens ai.clear
   }
   @@commands["ai"] = ":ai <prompt> - ask the AI model (maintains context with user attribution)"
   @@commands["ai!"] = ":ai! <prompt> - (alias: :ai.boost) hotswap into high-power cloud inference for this turn"
@@ -37,6 +40,11 @@ class Ollama
   @@commands["ai.providers"] = ":ai.providers - list all supported AI providers, ready status, and documentation"
   @@commands["ai.models"] = ":ai.models [<provider>|regex] - (ACL >= 10) list available/recommended models"
   @@commands["ai.setmodel"] = ":ai.setmodel [<provider>:]<model> - (ACL >= 50) switch the active model (and optional provider)"
+  @@commands["ai.usage"] = ":ai.usage [month|users] - (alias: :ai.ledger) audit token usage ledger for today or this month"
+  @@commands["ai.quota"] = ":ai.quota - view provider token quotas, consumption %, and rotation status"
+  @@commands["ai.quota.set"] = ":ai.quota set <provider> <tokens|requests> <limit> - (ACL >= 50) set quota limit (0 for unlimited)"
+  @@commands["ai.drain"] = ":ai.drain <provider> - (ACL >= 50) remove a provider from automatic rotation"
+  @@commands["ai.resume"] = ":ai.resume <provider> - (ACL >= 50) restore a provider to automatic rotation"
   @@commands["ai.key"] = ":ai.key set <provider> <key> | :ai.key delete <prov> | :ai.key list | :ai.key env"
   @@commands["ai.keys"] = ":ai.keys - (ACL >= 10) show status and masked keys for all AI providers"
   @@commands["ai.pull"] = ":ai.pull <model> - (ACL >= 50) pull a new local Ollama model in background"
@@ -59,6 +67,13 @@ class Ollama
   match(/ai\.provider(?:\s+([a-zA-Z0-9_\-]+))?$/, method: :cmd_provider)
   match(/ai\.providers$/, method: :cmd_providers)
   match(/ai\.boost\.set\s+(.+)/, method: :cmd_set_boost)
+
+  match(/ai\.(?:usage|ledger)(?:\s+(.+))?$/, method: :cmd_usage)
+  match(/ai\.quota(?:\s+set\s+([a-zA-Z0-9_\-]+)\s+([a-zA-Z0-9_\-]+)\s+(\d+))?$/, method: :cmd_quota)
+  match(/ai\.drain\s+([a-zA-Z0-9_\-]+)$/, method: :cmd_drain)
+  match(/ai\.pause\s+([a-zA-Z0-9_\-]+)$/, method: :cmd_drain)
+  match(/ai\.resume\s+([a-zA-Z0-9_\-]+)$/, method: :cmd_resume)
+  match(/ai\.resetquota\s+([a-zA-Z0-9_\-]+)$/, method: :cmd_resetquota)
 
   match(/ai\.key\s+set\s+([a-zA-Z0-9_\-]+)\s+(.+)/, method: :cmd_key_set)
   match(/ai\.key\s+delete\s+([a-zA-Z0-9_\-]+)/, method: :cmd_key_delete)
@@ -139,6 +154,7 @@ class Ollama
   end
 
   # Core execution pipeline for both standard and boosted AI queries.
+  # Automatically monitors token quotas and rotates providers if cycle limits are reached.
   #
   # @param m [Cinch::Message] The incoming IRC message
   # @param prompt [String] User prompt or question
@@ -158,6 +174,15 @@ class Ollama
       provider = get_active_provider(server)
       model = get_active_model(server, provider)
       thinking_note = "#{m.user.nick}: thinking..."
+    end
+
+    # Check provider rotation health & quota status
+    unless TokenLedger.instance.available_for_rotation?(provider)
+      rot_prov, rot_mod = TokenLedger.instance.next_rotation_provider(current: provider, boost: boost)
+      puts "[AI] Provider '#{provider}' reached cycle limit or is cooling down. Auto-rotating to '#{rot_prov}'"
+      m.reply("[#{provider} cycle limit/cooldown reached -> auto-rotated to #{rot_prov}:#{rot_mod}]")
+      provider = rot_prov
+      model = rot_mod
     end
 
     system_text = get_system_prompt(server)
@@ -204,14 +229,28 @@ class Ollama
       messages += history_messages
       messages << { role: "user", content: user_turn }
 
-      # Execute inference through CloudInference dispatcher
-      success, answer, meta = CloudInference.instance.chat(provider, model, messages)
+      # Execute inference through CloudInference dispatcher (records tokens to TokenLedger)
+      success, answer, meta = CloudInference.instance.chat(
+        provider,
+        model,
+        messages,
+        server: server,
+        channel: target_display,
+        user: m.user.nick
+      )
 
       # Automatic failover if cloud provider fails and local Ollama is ready
       if !success && provider != 'ollama' && CloudInference.instance.ready?('ollama')
         puts "[AI] Primary provider '#{provider}' failed (#{answer}), failing over to local Ollama..."
         fb_model = get_active_model(server, 'ollama')
-        fb_success, fb_answer, fb_meta = CloudInference.instance.chat('ollama', fb_model, messages)
+        fb_success, fb_answer, fb_meta = CloudInference.instance.chat(
+          'ollama',
+          fb_model,
+          messages,
+          server: server,
+          channel: target_display,
+          user: m.user.nick
+        )
         if fb_success
           m.reply("[failover from #{provider} to ollama:#{fb_model}]")
           answer = fb_answer
@@ -248,6 +287,152 @@ class Ollama
         end
       end
     end
+  end
+
+  # View token usage audit ledger (today, monthly, or top users)
+  def cmd_usage(m, scope = nil)
+    scope = scope.to_s.strip.downcase
+
+    case scope
+    when 'month', 'monthly'
+      monthly = TokenLedger.instance.monthly_summary
+      if monthly.empty?
+        m.reply("#{m.user.nick}: No token usage recorded for this month.")
+        return
+      end
+      tot_tok = monthly.sum { |s| s[:total_tokens] }
+      tot_req = monthly.sum { |s| s[:requests] }
+      lines = ["#{m.user.nick}: [Monthly AI Token Ledger] Total: #{tot_tok} tokens (#{tot_req} requests)"]
+      monthly.each do |st|
+        lines << "  #{st[:provider]}: #{st[:total_tokens]} tokens (#{st[:requests]} reqs | prompt: #{st[:prompt_tokens]}, comp: #{st[:completion_tokens]})"
+      end
+      lines.take(4).each { |l| m.reply l }
+      if lines.length > 4
+        link = paste(lines.join("\n"), "Monthly AI Token Ledger")
+        m.reply("for the rest, pls refer to: #{link}") if link
+      end
+
+    when 'users', 'user', 'top'
+      users = TokenLedger.instance.top_users(8)
+      if users.empty?
+        m.reply("#{m.user.nick}: No user token consumption recorded for today.")
+        return
+      end
+      user_strs = users.map { |u| "#{u[:user]}: #{u[:total_tokens]} tokens (#{u[:requests]} reqs)" }
+      m.reply("#{m.user.nick}: Top AI consumers today: " + user_strs.join(" | "))
+
+    else
+      daily = TokenLedger.instance.daily_summary
+      if daily.empty?
+        m.reply("#{m.user.nick}: No AI queries recorded in the token ledger for today.")
+        return
+      end
+      tot_tok = daily.sum { |s| s[:total_tokens] }
+      tot_req = daily.sum { |s| s[:requests] }
+      lines = ["#{m.user.nick}: [Daily Token Ledger] Total: #{tot_tok} tokens (#{tot_req} requests)"]
+      daily.each do |st|
+        q_tok = st[:token_quota] > 0 ? " [#{st[:pct_tokens]}% of #{st[:token_quota]} quota]" : (st[:token_quota] == 0 ? " [unlimited]" : "")
+        q_req = st[:request_quota] > 0 ? " (#{st[:pct_requests]}% of #{st[:request_quota]} reqs)" : ""
+        tag = st[:cooling_down] ? " [COOLDOWN #{st[:cooldown_remaining_min]}m]" : (st[:paused] ? " [PAUSED]" : "")
+        lines << "  #{st[:provider]}: #{st[:total_tokens]} tokens (#{st[:requests]} reqs)#{q_tok}#{q_req}#{tag}"
+      end
+      lines.take(4).each { |l| m.reply l }
+      if lines.length > 4
+        link = paste(lines.join("\n"), "Daily AI Token Ledger")
+        m.reply("for the rest, pls refer to: #{link}") if link
+      end
+    end
+  end
+
+  # View provider quotas or set a new quota limit
+  def cmd_quota(m, provider = nil, type = nil, limit = nil)
+    if provider && type && limit
+      @@levelRequired = 50
+      unless aclcheck(m)
+        m.reply("#{m.user.nick}: access denied (level 50+ required to update quotas)")
+        return
+      end
+
+      prov = provider.strip.downcase
+      unless CloudInference::PROVIDERS.key?(prov)
+        m.reply("#{m.user.nick}: unknown provider '#{prov}'. See :ai.providers")
+        return
+      end
+
+      ok = TokenLedger.instance.set_quota(prov, type, limit.to_i)
+      if ok
+        m.reply("#{m.user.nick}: quota '#{type}' for #{prov} set to #{limit} (0 = unlimited).")
+      else
+        m.reply("#{m.user.nick}: invalid quota type '#{type}'. Use 'tokens' or 'requests'.")
+      end
+      return
+    end
+
+    statuses = TokenLedger.instance.quota_statuses
+    lines = ["#{m.user.nick}: [AI Provider Quota & Rotation Status]"]
+    statuses.each do |st|
+      rot_status = if st[:paused]
+                     "[PAUSED]"
+                   elsif st[:cooling_down]
+                     "[COOLDOWN #{st[:cooldown_remaining_min]}m]"
+                   elsif st[:exhausted]
+                     "[EXHAUSTED]"
+                   elsif st[:ready]
+                     "[IN ROTATION]"
+                   else
+                     "[NO KEY]"
+                   end
+
+      tok_str = st[:token_quota] > 0 ? "#{st[:daily_tokens]}/#{st[:token_quota]} tokens (#{st[:pct_tokens]}%)" : "#{st[:daily_tokens]} tokens (unlimited)"
+      req_str = st[:request_quota] > 0 ? "#{st[:daily_requests]}/#{st[:request_quota]} reqs (#{st[:pct_requests]}%)" : "#{st[:daily_requests]} reqs"
+      lines << "  #{st[:provider]} (#{st[:name]}): #{rot_status} | #{tok_str} | #{req_str}"
+    end
+
+    lines.take(4).each { |l| m.reply l }
+    if lines.length > 4
+      link = paste(lines.join("\n"), "AI Provider Quotas & Rotation")
+      m.reply("for the rest, pls refer to: #{link}") if link
+    end
+    m.reply("#{m.user.nick}: Actions: :ai.drain <prov> (pause) | :ai.resume <prov> | :ai.quota set <prov> <tokens|requests> <n>")
+  end
+
+  # Remove a provider from rotation
+  def cmd_drain(m, provider)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required)")
+      return
+    end
+
+    prov = provider.strip.downcase
+    TokenLedger.instance.pause(prov)
+    m.reply("#{m.user.nick}: provider '#{prov}' drained and paused from automatic rotation. Use :ai.resume #{prov} to re-enable.")
+  end
+
+  # Restore a provider to rotation
+  def cmd_resume(m, provider)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required)")
+      return
+    end
+
+    prov = provider.strip.downcase
+    TokenLedger.instance.resume(prov)
+    m.reply("#{m.user.nick}: provider '#{prov}' resumed and returned to rotation (cooldown cleared).")
+  end
+
+  # Reset quota cooldown
+  def cmd_resetquota(m, provider)
+    @@levelRequired = 50
+    unless aclcheck(m)
+      m.reply("#{m.user.nick}: access denied (level 50+ required)")
+      return
+    end
+
+    prov = provider.strip.downcase
+    TokenLedger.instance.reset_cooldown(prov)
+    m.reply("#{m.user.nick}: cooldown for provider '#{prov}' has been reset.")
   end
 
   # Show active provider or switch provider
@@ -880,14 +1065,14 @@ class Ollama
       if target.include?(":")
         prov, mod = target.split(":", 2)
         prov = prov.downcase
-        return [prov, mod] if CloudInference.instance.ready?(prov)
+        return [prov, mod] if CloudInference.instance.ready?(prov) && TokenLedger.instance.available_for_rotation?(prov)
       end
     end
 
-    # Prioritize fastest/highest capacity available cloud inference
-    priority = %w[groq openrouter gemini cerebras mistral nvidia cohere cloudflare ollama]
+    # Prioritize fastest/highest capacity available cloud inference with available quota
+    priority = %w[groq openrouter gemini cerebras mistral nvidia cohere cloudflare]
     priority.each do |prov|
-      if CloudInference.instance.ready?(prov)
+      if CloudInference.instance.ready?(prov) && TokenLedger.instance.available_for_rotation?(prov)
         spec = CloudInference::PROVIDERS[prov]
         return [prov, spec[:default_model]]
       end
@@ -971,7 +1156,16 @@ class Ollama
       }
     ]
 
-    success, res_content, _meta = CloudInference.instance.chat(provider, model, summary_messages, temperature: 0.3, max_tokens: 160)
+    success, res_content, _meta = CloudInference.instance.chat(
+      provider,
+      model,
+      summary_messages,
+      temperature: 0.3,
+      max_tokens: 160,
+      server: server,
+      channel: target_name,
+      user: 'system'
+    )
     new_summary = res_content&.strip&.downcase
 
     if !success || new_summary.nil? || new_summary.empty?
