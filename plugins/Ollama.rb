@@ -8,6 +8,7 @@ require 'open-uri'
 require_relative '../classes/Util.rb'
 require_relative '../classes/CloudInference.rb'
 require_relative '../classes/TokenLedger.rb'
+require_relative '../classes/SessionManager.rb'
 
 # Multi-provider AI assistant interface supporting local Ollama and cloud APIs:
 # - OpenRouter, Google AI Studio (Gemini), Groq, Cerebras, Mistral, NVIDIA NIM, Cohere, Cloudflare
@@ -31,11 +32,15 @@ class Ollama
     ai ai! ai.boost ai.provider ai.providers ai.models ai.setmodel ai.boost.set
     ai.usage ai.quota ai.drain ai.resume ai.key ai.keys ai.pull ai.pull.status
     ai.query ai.system ai.context ai.context.summarize ai.context.limit ai.context.tokens ai.clear
+    ai.session ai.sessions ai.thinking ai.thought
   }
   @@commands["ai"] = ":ai <prompt> - ask the AI model (maintains context with user attribution)"
   @@commands["ai!"] = ":ai! <prompt> - (alias: :ai.boost) hotswap into high-power cloud inference for this turn"
   @@commands["ai.boost"] = ":ai.boost <prompt> - query with high-power cloud inference model"
   @@commands["ai.boost.set"] = ":ai.boost.set <provider:model> - (ACL >= 50) set preferred power-boost target"
+  @@commands["ai.session"] = ":ai.session [switch <name>|channel <name>|shared|list|new <name>|fork <new>|clear|model <name>] - multi-session context manager"
+  @@commands["ai.sessions"] = ":ai.sessions - list all active sessions in the current channel/PM"
+  @@commands["ai.thinking"] = ":ai.thinking [on|off|summary|paste] - inspect or configure display of reasoning/thinking traces"
   @@commands["ai.provider"] = ":ai.provider [<name>] - show active provider or switch provider (e.g. ollama, openrouter, groq, gemini)"
   @@commands["ai.providers"] = ":ai.providers - list all supported AI providers, ready status, and documentation"
   @@commands["ai.models"] = ":ai.models [<provider>|regex] - (ACL >= 10) list available/recommended models"
@@ -63,6 +68,11 @@ class Ollama
   match(/ai!\s+(.+)/, method: :ask_boost)
   match(/ai\.boost\s+(.+)/, method: :ask_boost)
   match(/ai\.power\s+(.+)/, method: :ask_boost)
+
+  match(/ai\.session(?:\s+(.+))?$/, method: :cmd_session)
+  match(/ai\.sessions$/, method: :cmd_session_list)
+  match(/ai\.thinking(?:\s+(.+))?$/, method: :cmd_thinking)
+  match(/ai\.thought(?:\s+(.+))?$/, method: :cmd_thinking)
 
   match(/ai\.provider(?:\s+([a-zA-Z0-9_\-]+))?$/, method: :cmd_provider)
   match(/ai\.providers$/, method: :cmd_providers)
@@ -154,7 +164,8 @@ class Ollama
   end
 
   # Core execution pipeline for both standard and boosted AI queries.
-  # Automatically monitors token quotas and rotates providers if cycle limits are reached.
+  # Automatically resolves active conversational session, monitors token quotas,
+  # displays reasoning/thinking traces if enabled, and records turns.
   #
   # @param m [Cinch::Message] The incoming IRC message
   # @param prompt [String] User prompt or question
@@ -165,15 +176,20 @@ class Ollama
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
     target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
     target_display = m.channel ? m.channel.name : m.user.nick
-    context_key = "#{server}:#{target}"
+
+    # Resolve active session (per-user override or channel default)
+    sess_name = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+    session = SessionManager.instance.get_or_create(server, target, sess_name, created_by: m.user.nick)
 
     if boost
       provider, model = get_boost_target(server)
-      thinking_note = "#{m.user.nick}: [boost: #{provider}:#{model}] thinking..."
+      sess_tag = (sess_name == SessionManager::DEFAULT_SESSION) ? "" : " | session: #{sess_name}"
+      thinking_note = "#{m.user.nick}: [boost: #{provider}:#{model}#{sess_tag}] thinking..."
     else
-      provider = get_active_provider(server)
-      model = get_active_model(server, provider)
-      thinking_note = "#{m.user.nick}: thinking..."
+      provider = session[:provider] || get_active_provider(server)
+      model = session[:model] || get_active_model(server, provider)
+      sess_tag = (sess_name == SessionManager::DEFAULT_SESSION) ? "" : " | session: #{sess_name}"
+      thinking_note = "#{m.user.nick}: [#{provider}:#{model}#{sess_tag}] thinking..."
     end
 
     # Check provider rotation health & quota status
@@ -185,7 +201,7 @@ class Ollama
       model = rot_mod
     end
 
-    system_text = get_system_prompt(server)
+    system_text = session[:system_prompt] || get_system_prompt(server)
     max_msgs = get_context_limit(server, target)
     max_toks = get_token_limit(server, target)
 
@@ -194,28 +210,21 @@ class Ollama
     m.reply(thinking_note)
 
     Thread.new do
-      # 1. Retrieve context state
-      ctx = nil
-      @context_mutex.synchronize do
-        ctx = (@context_state[context_key] ||= { messages: [], summary: nil, summarized_count: 0 })
-      end
+      # 1. Retrieve session context state
+      session = SessionManager.instance.get_or_create(server, target, sess_name)
+      history_messages = session[:messages].dup
+      active_summary = session[:summary]
+      sum_count = session[:summarized_count] || 0
 
       # 2. Check auto-compression condition
-      est_tokens = context_tokens(ctx, system_text) + estimate_tokens(user_turn)
-      if ctx[:messages].length >= max_msgs || est_tokens >= max_toks
-        puts "[AI] Context limit reached for #{context_key} (#{ctx[:messages].length} msgs, ~#{est_tokens} tokens). Auto-compressing..."
-        summarize_context!(context_key, server, provider, model, target_display)
-      end
-
-      # Re-fetch context after possible summarization
-      history_messages = []
-      active_summary = nil
-      sum_count = 0
-      @context_mutex.synchronize do
-        ctx = @context_state[context_key]
-        history_messages = ctx[:messages].dup
-        active_summary = ctx[:summary]
-        sum_count = ctx[:summarized_count] || 0
+      est_tokens = context_tokens({ messages: history_messages, summary: active_summary }, system_text) + estimate_tokens(user_turn)
+      if history_messages.length >= max_msgs || est_tokens >= max_toks
+        puts "[AI] Context limit reached for #{target}/#{sess_name} (#{history_messages.length} msgs, ~#{est_tokens} tokens). Auto-compressing..."
+        summarize_session!(server, target, sess_name, provider, model, target_display)
+        session = SessionManager.instance.get_or_create(server, target, sess_name)
+        history_messages = session[:messages].dup
+        active_summary = session[:summary]
+        sum_count = session[:summarized_count] || 0
       end
 
       # Construct multi-turn messages array with summary and user attribution
@@ -254,6 +263,7 @@ class Ollama
         if fb_success
           m.reply("[failover from #{provider} to ollama:#{fb_model}]")
           answer = fb_answer
+          meta = fb_meta
           success = true
           model = fb_model
         end
@@ -265,14 +275,14 @@ class Ollama
         next
       end
 
+      # Display visible thinking/reasoning trace if present and enabled
+      thinking_mode = SessionManager.instance.thinking_mode(server, target, sess_name)
+      display_thinking(m, meta[:thinking], thinking_mode) if meta && meta[:thinking]
+
       clean_answer = answer.strip.downcase
 
-      # Record turn into context history with username attribution
-      @context_mutex.synchronize do
-        ctx = @context_state[context_key] ||= { messages: [], summary: nil, summarized_count: 0 }
-        ctx[:messages] << { role: "user", content: user_turn }
-        ctx[:messages] << { role: "assistant", content: clean_answer }
-      end
+      # Record turn into persistent session history
+      SessionManager.instance.add_turn(server, target, sess_name, user_turn, clean_answer)
 
       lines = clean_answer.split(/\r?\n/).reject(&:empty?)
 
@@ -284,6 +294,47 @@ class Ollama
         paste_link = paste(clean_answer, "AI Response to #{m.user.nick} (#{provider}:#{model})")
         if paste_link
           m.reply("Full response: #{paste_link}")
+        end
+      end
+    end
+  end
+
+  # Formats and outputs visible thinking trace if enabled.
+  #
+  # @param m [Cinch::Message] The incoming IRC message
+  # @param thinking_text [String, nil] The thinking/reasoning trace
+  # @param mode [String] 'on', 'off', 'summary', or 'paste'
+  def display_thinking(m, thinking_text, mode = 'on')
+    return if thinking_text.nil? || thinking_text.strip.empty?
+    thinking_text = thinking_text.strip
+    mode = mode.to_s.downcase.strip
+
+    case mode
+    when 'off', 'none', 'false'
+      return
+    when 'summary', 'brief', 'short'
+      first_snippet = thinking_text.split(/\r?\n/).first || thinking_text
+      first_snippet = first_snippet.slice(0, 160) + "..." if first_snippet.length > 160
+      m.reply("\x0314💭 [thought]: #{first_snippet.downcase}\x0F")
+    when 'paste'
+      link = paste(thinking_text, "AI Thought Trace for #{m.user.nick}")
+      if link
+        m.reply("\x0314💭 [thought trace (#{thinking_text.split.size} words)]: #{link}\x0F")
+      else
+        m.reply("\x0314💭 [thought]: #{thinking_text.slice(0, 160).downcase}...\x0F")
+      end
+    else # 'on', 'full'
+      lines = thinking_text.split(/\r?\n/).map(&:strip).reject(&:empty?)
+      if lines.length <= 2 && thinking_text.length <= 220
+        lines.each { |l| m.reply("\x0314💭 #{l.downcase}\x0F") }
+      else
+        first_part = lines.first(2).join(" ")
+        first_part = first_part.slice(0, 160) + "..." if first_part.length > 160
+        link = paste(thinking_text, "AI Thought Trace for #{m.user.nick}")
+        if link
+          m.reply("\x0314💭 [thought (#{thinking_text.split.size} words)]: #{first_part.downcase} [full: #{link}]\x0F")
+        else
+          m.reply("\x0314💭 [thought]: #{first_part.downcase}\x0F")
         end
       end
     end
@@ -589,58 +640,54 @@ class Ollama
     end
   end
 
-  # Show context window stats
+  # Show context window stats for the active session
   def show_context(m)
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
     target_name = m.channel ? m.channel.name : m.user.nick
-    context_key = "#{server}:#{target_name.downcase}"
-    system_text = get_system_prompt(server)
-    max_msgs = get_context_limit(server, target_name.downcase)
-    max_toks = get_token_limit(server, target_name.downcase)
+    sess_name = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+    sess = SessionManager.instance.get_or_create(server, target, sess_name)
 
-    ctx = nil
-    @context_mutex.synchronize do
-      ctx = @context_state[context_key] ? {
-        messages: @context_state[context_key][:messages].dup,
-        summary: @context_state[context_key][:summary],
-        summarized_count: @context_state[context_key][:summarized_count]
-      } : nil
-    end
+    system_text = sess[:system_prompt] || get_system_prompt(server)
+    max_msgs = get_context_limit(server, target)
+    max_toks = get_token_limit(server, target)
 
-    if ctx.nil? || (ctx[:messages].empty? && ctx[:summary].nil?)
-      m.reply("#{m.user.nick}: context for #{target_name} is empty (0 messages | limit: #{max_msgs} msgs, #{max_toks} tokens).")
+    if sess[:messages].empty? && sess[:summary].nil?
+      m.reply("#{m.user.nick}: session '#{sess_name}' for #{target_name} is empty (0 messages | limit: #{max_msgs} msgs, #{max_toks} tokens).")
       return
     end
 
-    user_msgs = ctx[:messages].select { |h| h[:role] == "user" }
-    users = user_msgs.map { |h| h[:content].split(':').first.strip }.uniq.compact
+    user_msgs = sess[:messages].select { |h| (h[:role] || h['role']) == "user" }
+    users = user_msgs.map { |h| (h[:content] || h['content']).to_s.split(':').first.strip }.uniq.compact
     active_users = users.empty? ? "none yet" : users.join(', ')
 
-    est_tokens = context_tokens(ctx, system_text)
+    est_tokens = context_tokens({ messages: sess[:messages], summary: sess[:summary] }, system_text)
 
-    status_line = "#{m.user.nick}: [Context for #{target_name}] #{ctx[:messages].length} active msgs (#{user_msgs.length} turns) | Tokens: ~#{est_tokens}/#{max_toks} est. | Limit: #{max_msgs} msgs | Participants: #{active_users}"
+    status_line = "#{m.user.nick}: [Session '#{sess_name}' Context for #{target_name}] #{sess[:messages].length} active msgs (#{user_msgs.length} turns) | Tokens: ~#{est_tokens}/#{max_toks} est. | Limit: #{max_msgs} msgs | Participants: #{active_users}"
     m.reply status_line
 
-    if ctx[:summary] && !ctx[:summary].empty?
-      m.reply "#{m.user.nick}: [Summary active: #{ctx[:summarized_count] || 0} earlier msgs compressed] \"#{ctx[:summary]}\""
+    if sess[:summary] && !sess[:summary].empty?
+      m.reply "#{m.user.nick}: [Summary active: #{sess[:summarized_count] || 0} earlier msgs compressed] \"#{sess[:summary]}\""
     end
-    m.reply "#{m.user.nick}: Options: :ai.context.summarize (compress now), :ai.context.limit <n> (set turn limit), :ai.clear (reset)"
+    m.reply "#{m.user.nick}: Options: :ai.context.summarize (compress), :ai.session switch <name> (change session), :ai.clear (reset)"
   end
 
-  # On-demand context summarization
+  # On-demand context summarization for active session
   def cmd_summarize_context(m)
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
     target_name = m.channel ? m.channel.name : m.user.nick
-    context_key = "#{server}:#{target_name.downcase}"
-    provider = get_active_provider(server)
-    model = get_active_model(server, provider)
+    sess_name = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+    sess = SessionManager.instance.get_or_create(server, target, sess_name)
+    provider = sess[:provider] || get_active_provider(server)
+    model = sess[:model] || get_active_model(server, provider)
 
-    m.reply("#{m.user.nick}: compressing conversation context for #{target_name}...")
+    m.reply("#{m.user.nick}: compressing conversation context for session '#{sess_name}' on #{target_name}...")
 
     Thread.new do
-      success, res_or_summary, count = summarize_context!(context_key, server, provider, model, target_name)
+      success, res_or_summary, count = summarize_session!(server, target, sess_name, provider, model, target_name)
       if success
-        m.reply("#{m.user.nick}: successfully summarized #{count} message(s) for #{target_name}! New summary: \"#{res_or_summary}\"")
+        m.reply("#{m.user.nick}: successfully summarized #{count} message(s) for session '#{sess_name}'! New summary: \"#{res_or_summary}\"")
       else
         m.reply("#{m.user.nick}: could not summarize context (#{res_or_summary}).")
       end
@@ -691,24 +738,15 @@ class Ollama
     m.reply("#{m.user.nick}: context token limit for #{target_name} set to #{num} tokens.")
   end
 
-  # Clear conversation context history
+  # Clear conversation context history for the active session
   def clear_context(m)
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
     target_name = m.channel ? m.channel.name : m.user.nick
-    context_key = "#{server}:#{target_name.downcase}"
+    sess_name = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
 
-    count = 0
-    had_summary = false
-    @context_mutex.synchronize do
-      if @context_state[context_key]
-        count = @context_state[context_key][:messages]&.length || 0
-        count += @context_state[context_key][:summarized_count] || 0
-        had_summary = !@context_state[context_key][:summary].nil?
-        @context_state.delete(context_key)
-      end
-    end
-    summary_info = had_summary ? " (including summarized history)" : ""
-    m.reply("#{m.user.nick}: cleared AI conversation context for #{target_name} (#{count} message(s) cleared#{summary_info}).")
+    count = SessionManager.instance.clear(server, target, sess_name)
+    m.reply("#{m.user.nick}: cleared AI conversation context for session '#{sess_name}' on #{target_name} (#{count} message(s) cleared).")
   end
 
   # ACL Protected: List models (with optional provider or regex filter)
@@ -1114,35 +1152,173 @@ class Ollama
     (total_chars / 3.8).ceil
   end
 
-  def summarize_context!(context_key, server, provider, model, target_name)
-    ctx = nil
-    to_summarize = []
-    keep_messages = []
+  # Interactive Multi-Session Management
+  def cmd_session(m, raw_args = nil)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    target_name = m.channel ? m.channel.name : m.user.nick
+    args = raw_args.to_s.strip
 
-    @context_mutex.synchronize do
-      ctx = @context_state[context_key]
-      return [false, "context is empty"] if ctx.nil? || (ctx[:messages].empty? && ctx[:summary].nil?)
+    if args.empty? || args =~ /\Astatus\z/i
+      user_sess = SessionManager.instance.user_session(server, target, m.user.nick)
+      chan_sess = SessionManager.instance.channel_session(server, target)
+      active_name = user_sess || chan_sess
+      sess = SessionManager.instance.get_or_create(server, target, active_name)
+      system_text = sess[:system_prompt] || get_system_prompt(server)
+      est_tok = context_tokens({ messages: sess[:messages], summary: sess[:summary] }, system_text)
+      mode = SessionManager.instance.thinking_mode(server, target, active_name)
+      prov = sess[:provider] || get_active_provider(server)
+      mod = sess[:model] || get_active_model(server, prov)
 
-      if ctx[:messages].length <= 2 && ctx[:summary]
-        return [false, "not enough new messages to summarize"]
-      end
+      scope_tag = user_sess ? "personal override" : "channel default"
+      m.reply("#{m.user.nick}: [Session: #{active_name} (#{scope_tag})] #{sess[:messages].length} msgs (~#{est_tok} tokens) | Model: #{prov}:#{mod} | Thinking: #{mode} | Chan: #{chan_sess}")
+      m.reply("#{m.user.nick}: Commands: :ai.session <name> (switch) | :ai.session list | :ai.session channel <name> | :ai.session shared | :ai.thinking <on|off|summary|paste>")
 
-      if ctx[:messages].length > 4
-        split_point = ctx[:messages].length - 4
-        to_summarize = ctx[:messages].take(split_point)
-        keep_messages = ctx[:messages].drop(split_point)
+    elsif args =~ /\Alist\z/i
+      cmd_session_list(m)
+
+    elsif args =~ /\A(?:shared|detach|reset|rejoin)\z/i
+      SessionManager.instance.detach_user_session(server, target, m.user.nick)
+      chan_sess = SessionManager.instance.channel_session(server, target)
+      m.reply("#{m.user.nick}: detached personal session override. You are now using the channel's shared session '#{chan_sess}'.")
+
+    elsif args =~ /\A(?:channel|-c)\s+([a-zA-Z0-9_\-]+)\z/i
+      name = $1
+      SessionManager.instance.set_channel_session(server, target, name)
+      m.reply("#{m.user.nick}: channel default session for #{target_name} is now '#{name}'.")
+
+    elsif args =~ /\A(?:new|create)\s+([a-zA-Z0-9_\-]+)(?:\s+(.+))?\z/i
+      name = $1
+      prompt = $2
+      SessionManager.instance.get_or_create(server, target, name, created_by: m.user.nick)
+      SessionManager.instance.set_attr(server, target, name, :system_prompt, prompt) if prompt && !prompt.strip.empty?
+      SessionManager.instance.set_user_session(server, target, m.user.nick, name)
+      m.reply("#{m.user.nick}: created and switched to session '#{name}'#{prompt ? ' with custom system instructions' : ''}.")
+
+    elsif args =~ /\Afork\s+([a-zA-Z0-9_\-]+)(?:\s+([a-zA-Z0-9_\-]+))?\z/i
+      to_name = $1
+      from_name = $2 || SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+      SessionManager.instance.fork(server, target, from_name, to_name, m.user.nick)
+      SessionManager.instance.set_user_session(server, target, m.user.nick, to_name)
+      m.reply("#{m.user.nick}: forked session '#{from_name}' into '#{to_name}' and switched you to it.")
+
+    elsif args =~ /\A(?:delete|rm)\s+([a-zA-Z0-9_\-]+)\z/i
+      name = $1
+      ok, msg = SessionManager.instance.delete(server, target, name)
+      m.reply("#{m.user.nick}: #{msg}")
+
+    elsif args =~ /\Aclear(?:\s+([a-zA-Z0-9_\-]+))?\z/i
+      target_sess = $1 || SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+      cnt = SessionManager.instance.clear(server, target, target_sess)
+      m.reply("#{m.user.nick}: cleared #{cnt} message(s) from session '#{target_sess}'.")
+
+    elsif args =~ /\Amodel\s+(.+)\z/i
+      target_sess = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+      model_arg = $1.strip
+      if model_arg == 'default' || model_arg == 'reset'
+        SessionManager.instance.set_attr(server, target, target_sess, :provider, nil)
+        SessionManager.instance.set_attr(server, target, target_sess, :model, nil)
+        m.reply("#{m.user.nick}: reset model override for session '#{target_sess}' to server default.")
       else
-        to_summarize = ctx[:messages].dup
-        keep_messages = []
+        prov, mod = model_arg.split(':', 2)
+        if mod.nil?
+          mod = prov
+          prov = get_active_provider(server)
+        end
+        SessionManager.instance.set_attr(server, target, target_sess, :provider, prov)
+        SessionManager.instance.set_attr(server, target, target_sess, :model, mod)
+        m.reply("#{m.user.nick}: pinned model for session '#{target_sess}' to #{prov}:#{mod}.")
       end
+
+    elsif args =~ /\Asystem\s+(.+)\z/i
+      target_sess = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+      prompt_arg = $1.strip
+      if prompt_arg == 'default' || prompt_arg == 'reset'
+        SessionManager.instance.set_attr(server, target, target_sess, :system_prompt, nil)
+        m.reply("#{m.user.nick}: reset system prompt for session '#{target_sess}' to default Markus persona.")
+      else
+        SessionManager.instance.set_attr(server, target, target_sess, :system_prompt, prompt_arg)
+        m.reply("#{m.user.nick}: custom system prompt set for session '#{target_sess}'.")
+      end
+
+    elsif args =~ /\A(?:switch|use)?\s*([a-zA-Z0-9_\-]+)\z/i
+      name = $1
+      SessionManager.instance.set_user_session(server, target, m.user.nick, name)
+      sess = SessionManager.instance.get_or_create(server, target, name)
+      m.reply("#{m.user.nick}: switched your active session to '#{name}' (#{sess[:messages].length} messages).")
+
+    else
+      m.reply("#{m.user.nick}: unknown session command. Usage: :ai.session [switch <name>|channel <name>|shared|list|new <name>|fork <new>|clear|model <name>]")
+    end
+  end
+
+  # List all active sessions for the current channel/PM
+  def cmd_session_list(m)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    target_name = m.channel ? m.channel.name : m.user.nick
+    user_sess = SessionManager.instance.user_session(server, target, m.user.nick)
+    chan_sess = SessionManager.instance.channel_session(server, target)
+
+    sessions = SessionManager.instance.list(server, target)
+    parts = sessions.map do |s|
+      tags = []
+      tags << "*channel*" if s[:name] == chan_sess
+      tags << "*you*" if s[:name] == (user_sess || chan_sess)
+      tag_str = tags.empty? ? "" : " [#{tags.join(',')}]"
+      mod_str = s[:model] ? " (#{s[:provider] || 'ai'}:#{s[:model]})" : ""
+      "#{s[:name]} (#{s[:msg_count]} msgs#{s[:has_summary] ? '+sum' : ''}#{mod_str})#{tag_str}"
+    end
+
+    m.reply("#{m.user.nick}: Sessions for #{target_name}: " + parts.join(" | "))
+  end
+
+  # Configure visible thinking / reasoning display mode
+  def cmd_thinking(m, mode = nil)
+    server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    target = m.channel ? m.channel.name.downcase : m.user.nick.downcase
+    target_name = m.channel ? m.channel.name : m.user.nick
+    sess_name = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
+
+    if mode.nil? || mode.strip.empty?
+      curr_mode = SessionManager.instance.thinking_mode(server, target, sess_name)
+      m.reply("#{m.user.nick}: thinking display mode for #{target_name} is '#{curr_mode}'. (options: on, off, summary, paste)")
+      return
+    end
+
+    mode = mode.strip.downcase
+    if %w[on off summary paste].include?(mode)
+      SessionManager.instance.set_thinking_mode(server, target, mode)
+      m.reply("#{m.user.nick}: thinking display mode for #{target_name} set to '#{mode}'.")
+    else
+      m.reply("#{m.user.nick}: invalid thinking mode '#{mode}'. Valid options: on, off, summary, paste.")
+    end
+  end
+
+  def summarize_session!(server, target, session_name, provider, model, target_name)
+    sess = SessionManager.instance.get_or_create(server, target, session_name)
+    messages = sess[:messages].dup
+    return [false, "session context is empty", 0] if messages.empty? && sess[:summary].nil?
+
+    if messages.length <= 2 && sess[:summary]
+      return [false, "not enough new messages to summarize", 0]
+    end
+
+    if messages.length > 4
+      split_point = messages.length - 4
+      to_summarize = messages.take(split_point)
+      keep_messages = messages.drop(split_point)
+    else
+      to_summarize = messages.dup
+      keep_messages = []
     end
 
     convo_text = +""
-    convo_text << "Earlier summary: #{ctx[:summary]}\n" if ctx[:summary]
+    convo_text << "Earlier summary: #{sess[:summary]}\n" if sess[:summary]
     convo_text << "Recent conversation:\n"
     to_summarize.each do |msg|
-      prefix = msg[:role] == "user" ? "" : "[0]: "
-      convo_text << "#{prefix}#{msg[:content]}\n"
+      prefix = (msg[:role] || msg['role']) == "user" ? "" : "[0]: "
+      convo_text << "#{prefix}#{msg[:content] || msg['content']}\n"
     end
 
     summary_messages = [
@@ -1169,18 +1345,18 @@ class Ollama
     new_summary = res_content&.strip&.downcase
 
     if !success || new_summary.nil? || new_summary.empty?
-      return [false, "model failed to generate summary: #{res_content}"]
+      return [false, "model failed to generate summary: #{res_content}", 0]
     end
 
     count_compressed = to_summarize.length
-    @context_mutex.synchronize do
-      ctx = @context_state[context_key] ||= { messages: [], summary: nil, summarized_count: 0 }
-      ctx[:summary] = new_summary
-      ctx[:summarized_count] = (ctx[:summarized_count] || 0) + count_compressed
-      ctx[:messages] = keep_messages
-    end
-
+    SessionManager.instance.set_summary(server, target, session_name, new_summary, count_compressed, keep_messages)
     [true, new_summary, count_compressed]
+  end
+
+  def summarize_context!(context_key, server, provider, model, target_name)
+    target = target_name.to_s.downcase
+    sess_name = SessionManager::DEFAULT_SESSION
+    summarize_session!(server, target, sess_name, provider, model, target_name)
   end
 
   def query_ollama(endpoint, payload = nil)

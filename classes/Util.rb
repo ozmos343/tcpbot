@@ -408,8 +408,35 @@ module Util
           cooldown_until INTEGER DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS ai_sessions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          server TEXT NOT NULL,
+          target TEXT NOT NULL,
+          name TEXT NOT NULL,
+          messages_json TEXT NOT NULL DEFAULT '[]',
+          summary TEXT,
+          summarized_count INTEGER DEFAULT 0,
+          provider TEXT,
+          model TEXT,
+          system_prompt TEXT,
+          thinking_mode TEXT,
+          created_by TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(server, target, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_user_session_map (
+          server TEXT NOT NULL,
+          target TEXT NOT NULL,
+          nick TEXT NOT NULL,
+          session_name TEXT NOT NULL,
+          PRIMARY KEY(server, target, nick)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_ai_usage_provider_time ON ai_usage_ledger(provider, timestamp);
         CREATE INDEX IF NOT EXISTS idx_ai_usage_user ON ai_usage_ledger(user);
+        CREATE INDEX IF NOT EXISTS idx_ai_sessions_lookup ON ai_sessions(server, target, name);
       SQL
 
       # Seed default excuses if empty

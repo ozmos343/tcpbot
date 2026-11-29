@@ -381,6 +381,27 @@ class CloudInference
     (text.length / 3.8).ceil
   end
 
+  # Extracts thinking/reasoning blocks and strips <think> tags from text content.
+  #
+  # @param content [String, nil] Raw text response
+  # @param reasoning [String, nil] Explicit reasoning field from API
+  # @return [Array(String, String|nil)] Cleaned content and thought text
+  def extract_thinking(content, reasoning = nil)
+    clean_content = content ? content.dup : ""
+    found_thought = reasoning ? reasoning.to_s.strip : nil
+
+    if clean_content =~ %r{<think>(.*?)</think>}m
+      found_thought ||= $1.strip
+      clean_content = clean_content.gsub(%r{<think>.*?</think>}m, '').strip
+    elsif clean_content =~ %r{<think>(.*)\z}m
+      found_thought ||= $1.strip
+      clean_content = clean_content.sub(%r{<think>.*?\z}m, '').strip
+    end
+
+    found_thought = nil if found_thought && found_thought.empty?
+    [clean_content.strip, found_thought]
+  end
+
   private
 
   # Executes a query against local Ollama.
@@ -411,8 +432,14 @@ class CloudInference
 
       if res.is_a?(Net::HTTPSuccess)
         data = JSON.parse(res.body)
-        content = data.dig('message', 'content')
-        return [true, content, { provider: 'ollama', model: model }] if content && !content.empty?
+        raw_content = data.dig('message', 'content')
+        raw_thought = data.dig('message', 'thinking') || data.dig('message', 'reasoning')
+        content, thought = extract_thinking(raw_content, raw_thought)
+        if (!content.empty?) || (thought && !thought.empty?)
+          meta = { provider: 'ollama', model: model }
+          meta[:thinking] = thought if thought
+          return [true, content, meta]
+        end
       end
 
       # Fallback to /api/generate
@@ -436,8 +463,14 @@ class CloudInference
 
       if gen_res.is_a?(Net::HTTPSuccess)
         gen_data = JSON.parse(gen_res.body)
-        content = gen_data['response']
-        return [true, content, { provider: 'ollama', model: model }] if content && !content.empty?
+        raw_content = gen_data['response']
+        raw_thought = gen_data['thinking'] || gen_data['reasoning']
+        content, thought = extract_thinking(raw_content, raw_thought)
+        if (!content.empty?) || (thought && !thought.empty?)
+          meta = { provider: 'ollama', model: model }
+          meta[:thinking] = thought if thought
+          return [true, content, meta]
+        end
       end
 
       [false, "Ollama returned empty response (HTTP #{res.code})", {}]
@@ -452,8 +485,14 @@ class CloudInference
         ]
         out = IO.popen(cmd, &:read)
         data = JSON.parse(out) rescue nil
-        content = data&.dig('message', 'content')
-        return [true, content, { provider: 'ollama', model: model }] if content && !content.empty?
+        raw_content = data&.dig('message', 'content')
+        raw_thought = data&.dig('message', 'thinking') || data&.dig('message', 'reasoning')
+        content, thought = extract_thinking(raw_content, raw_thought)
+        if (!content.empty?) || (thought && !thought.empty?)
+          meta = { provider: 'ollama', model: model }
+          meta[:thinking] = thought if thought
+          return [true, content, meta]
+        end
       end
       [false, "Could not connect to Ollama daemon (#{e.message})", {}]
     rescue => e
@@ -503,10 +542,16 @@ class CloudInference
 
       if res.is_a?(Net::HTTPSuccess)
         data = JSON.parse(res.body)
-        content = data.dig('choices', 0, 'message', 'content')
-        if content && !content.strip.empty?
+        msg_obj = data.dig('choices', 0, 'message') || {}
+        raw_content = msg_obj['content']
+        raw_thought = msg_obj['reasoning_content'] || msg_obj['reasoning'] || data.dig('choices', 0, 'reasoning')
+        content, thought = extract_thinking(raw_content, raw_thought)
+
+        if (!content.empty?) || (thought && !thought.empty?)
           usage = data['usage'] || {}
-          return [true, content.strip, { provider: prov_id, model: model, usage: usage }]
+          meta = { provider: prov_id, model: model, usage: usage }
+          meta[:thinking] = thought if thought
+          return [true, content, meta]
         else
           return [false, "#{spec[:name]} returned empty content", {}]
         end
