@@ -1,4 +1,9 @@
-# [0]
+# TCPBot ([0])
+
+[![License: WTFPL](https://img.shields.io/badge/License-WTFPL-brightgreen.svg)](LICENSE)
+[![Ruby](https://img.shields.io/badge/Ruby-3.x-red.svg)]()
+[![Cinch](https://img.shields.io/badge/Framework-Cinch-orange.svg)]()
+[![SQLite](https://img.shields.io/badge/Database-SQLite3-blue.svg)]()
 
 A modern, extensible IRC bot written in Ruby (Cinch framework) with embedded SQLite3 persistence, multi-server support, zero-downtime hot reloading, flood throttling, and local Ollama AI integration.
 
@@ -31,5 +36,12 @@ bundle exec ruby verify.rb
 # 3. Launch the bot
 ./extendobot
 ```
+
+---
+
+## License
+
+This project is licensed under the **WTFPL** (Do What The Fuck You Want To Public License) - see the [LICENSE](LICENSE) file for details.
+
 
 
