@@ -7,9 +7,9 @@ class PlugTool
   @clist = %w{plug plug.list plug.commands}
   @@commands["plug"] = ":plug - produce list of plugins available"
   @@commands["plug.list"] = ":plug.list [.enabled|.disabled] - list plugins (optional filter)"
-  @@commands["plug.commands"] = ":plug.commands [<plugin>] - produce commands for <plugin>, or all commands if no plugin given"
+  @@commands["plug.commands"] = ":plug.commands [<cmd>|<plugin>] - produce subcommands for <cmd> or commands for <plugin>"
   @@commands["plugs"] = ":plugs - produce list of plugins available"
-  @@commands["commands"] = ":commands [<plugin>] - produce commands for <plugin>, or list of all commands if no plugin is given"
+  @@commands["commands"] = ":commands [<cmd>|<plugin>] - produce top-level commands, subcommands for <cmd>, or commands for <plugin>"
   set :prefix, /^:/
 
   # Hierarchical matches
@@ -23,6 +23,16 @@ class PlugTool
 
   # Literal :command handler: deliberately fail with an excuse
   match /^command(?:\s+.*)?$/, method: :literal_command
+
+  KNOWN_ALIASES = %w{
+    join part stay github
+    add-excuse add-success
+    dynload reload unload load coreload hotswap plugs
+    exec eval chainsaw cowsay figlet fortune
+    remind-me list-reminders rm-reminder
+    acl-get acl-ls acl-add acl-rm acl-mod
+    ++ -- s// s/// m//
+  }.freeze
 
   def literal_command(m)
     exc = Util::Util.instance.getExcuse
@@ -55,38 +65,83 @@ class PlugTool
     m.reply("#{plugins.length} plugins (#{opt}): " + plugins.join(" "))
   end
 
-  def pluginfo(m, modname = nil)
-    bot = m.bot
-    if modname && !modname.strip.empty?
-      clean_mod = modname.strip
-      if File.exist?("plugins/#{clean_mod}.rb")
-        begin
-          kc = Kernel.const_get(clean_mod)
-          i = bot.plugins.detect { |x| x.class == kc }
-          if i.nil?
-            m.reply("#{clean_mod} not loaded currently: " + Util::Util.instance.getExcuse)
-          else
-            clist = i.class.instance_variable_get(:@clist) || []
-            formatted = clist.map { |c| c.start_with?(":") ? c : ":#{c}" }.sort
-            m.reply("Commands for #{clean_mod} (#{formatted.length}): " + formatted.join(", "))
-          end
-        rescue Exception => e
-          m.reply("Error inspecting #{clean_mod}: #{e.message}")
-        end
-      else
-        m.reply("Plugin #{clean_mod} not found: " + Util::Util.instance.getExcuse)
-      end
-    else
-      # All commands: safely read keys without mutating @@commands
-      all_cmds = Util::PluginHelper.class_variable_get(:@@commands)
-      formatted = all_cmds.keys.map { |c| c.start_with?(":") ? c : ":#{c}" }.sort.uniq
+  def pluginfo(m, query = nil)
+    all_cmds = Util::PluginHelper.class_variable_get(:@@commands)
 
-      # Chunk to fit comfortably within IRC line limits (~400 bytes)
+    # Subcommands mapping by root
+    subs_by_root = Hash.new { |h, k| h[k] = [] }
+    all_cmds.keys.each do |c|
+      clean = c.sub(/^:/, '').strip
+      if clean.include?('.')
+        root = clean.split('.').first.downcase
+        subs_by_root[root] << clean
+      end
+    end
+
+    if query && !query.strip.empty?
+      target = query.strip.sub(/^:/, '').downcase
+
+      # Check if user asked for legacy aliases
+      if target == "aliases" || target == "alias"
+        alias_cmds = KNOWN_ALIASES.select { |a| all_cmds.key?(a) || all_cmds.key?(":#{a}") }
+        formatted = alias_cmds.map { |a| a =~ /^[^a-zA-Z0-9]/ ? a : ":#{a}" }.sort
+        m.reply("#{m.user.nick}: Legacy command aliases (#{formatted.length}): " + formatted.join(" "))
+        return
+      end
+
+      # 1. Check if target is a root command that has subcommands (e.g. 'art', 'ai', 'acl', 'bot')
+      subs = subs_by_root[target]
+
+      # Special mapping: if target is 'toilet', include both 'toilet.*' and 'unix.toilet.*'
+      if target == 'toilet'
+        subs += all_cmds.keys.map { |c| c.sub(/^:/, '') }.select { |c| c.start_with?("unix.toilet.") || c.start_with?("toilet.") }
+      end
+      subs = subs.uniq.sort
+
+      if !subs.empty?
+        formatted = subs.map { |c| ":#{c}" }
+        m.reply("#{m.user.nick}: Subcommands for :#{target} (#{formatted.length}): " + formatted.join(" "))
+        m.reply("(Use :help <subcommand> for usage and options)")
+        return
+      end
+
+      # 2. Check if target is a standalone top-level command
+      if all_cmds.key?(target) || all_cmds.key?(":#{target}")
+        help_desc = all_cmds[target] || all_cmds[":#{target}"]
+        m.reply("#{m.user.nick}: :#{target} is a standalone command with no subcommands.")
+        m.reply("  #{help_desc}")
+        return
+      end
+
+      # 3. Check if target is a plugin name (e.g. 'Artism', 'Ollama', 'PlugTool')
+      bot = m.bot
+      plugin_class = bot.plugins.map(&:class).find { |k| k.name.downcase == target || k.name.downcase == target.sub(/plugin$/, '') }
+      if plugin_class
+        clist = plugin_class.instance_variable_get(:@clist) || []
+        formatted = clist.map { |c| c.start_with?(":") ? c : ":#{c}" }.sort
+        m.reply("#{m.user.nick}: Commands registered by plugin #{plugin_class.name} (#{formatted.length}): " + formatted.join(" "))
+        return
+      end
+
+      m.reply("#{m.user.nick}: no command, root, or plugin found matching '#{query}'. Send :commands for the list.")
+    else
+      # Top-level commands view:
+      # Exclude subcommands (containing '.') and legacy aliases
+      toplevel = all_cmds.keys.map { |c| c.sub(/^:/, '').strip }.reject do |c|
+        c.include?('.') || KNOWN_ALIASES.include?(c)
+      end.uniq.sort
+
+      display = toplevel.map do |cmd|
+        has_subs = subs_by_root.key?(cmd.downcase) && !subs_by_root[cmd.downcase].empty?
+        has_subs ? ":#{cmd}*" : ":#{cmd}"
+      end
+
+      # Chunk cleanly to fit comfortably within IRC limits
       chunks = []
       current_chunk = []
       current_len = 0
-      formatted.each do |cmd|
-        if current_len + cmd.length + 1 > 380
+      display.each do |cmd|
+        if current_len + cmd.length + 1 > 360
           chunks << current_chunk.join(" ")
           current_chunk = [cmd]
           current_len = cmd.length
@@ -97,11 +152,11 @@ class PlugTool
       end
       chunks << current_chunk.join(" ") unless current_chunk.empty?
 
-      m.reply("#{m.user.nick}: #{formatted.length} available commands:")
+      m.reply("#{m.user.nick}: Commands (* has subcommands):")
       chunks.each do |chunk|
         m.reply("  " + chunk)
       end
-      m.reply("(Use :help <command> for syntax and usage details)")
+      m.reply("Send :commands <cmd> (e.g. :commands art) to view subcommands, or :help <cmd> for usage.")
     end
   end
 end

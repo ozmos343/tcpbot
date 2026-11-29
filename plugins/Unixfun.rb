@@ -20,6 +20,7 @@ class Unixfun
   @@commands["unix.toilet"] = ":unix.toilet [-f font] [--rainbow|--metal] [-F border] <text> - render TOIlet banner with IRC colours"
   @@commands["unix.toilet.fonts"] = ":unix.toilet.fonts [filter] - list available TOIlet/FIGlet fonts (or search with filter)"
   @@commands["toilet"] = ":toilet [-f font] [--rainbow|--metal] <text> - render TOIlet banner with IRC colours"
+  @@commands["toilet.fonts"] = ":toilet.fonts [filter] - list available TOIlet/FIGlet fonts"
   @@commands["figlet"] = ":figlet <string> - invoke figlet banner with IRC formatting"
   @@commands["cowsay"] = ":cowsay <string> - invoke cowsay with string"
   @@commands["fortune"] = ":fortune - display random *nix fortune"

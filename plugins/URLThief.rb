@@ -9,8 +9,10 @@ class URLThief
   include Util::PasteMaker
   listen_to :channel
   set :prefix, /^:/
-  @clist = %w{url.rand url.find url.list}
+  @clist = %w{url url.rand url.find url.list}
+  @@commands["url"] = ":url - spit out a random url from the url db (or view subcommands)"
   @@commands["url.rand"] = ":url.rand - spit out a random url from the url db"
+  match /url$/, method: :url_rand
   match /url\.rand/, method: :url_rand
   @@commands["url.find"] = ":url.find </regex/> - search through url list to find any matching urls?!!?"
   @@commands["url.list"] = ":url.list </regex/> - search through url list to find any matching urls?!!?"
