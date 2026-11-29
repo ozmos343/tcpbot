@@ -116,19 +116,68 @@ class PlugTool
         return
       end
 
-      # 1. Check if target is a root command that has subcommands (e.g. 'art', 'ai', 'acl', 'bot')
-      subs = subs_by_root[target]
+      # 1. Check if target is a root command or branch that has subcommands (e.g. 'art', 'ai', 'ai.boost', 'context')
+      matching_cmds = all_cmds.keys.map { |c| c.sub(/^:/, '').strip }.select do |c|
+        c.downcase.start_with?("#{target}.")
+      end
+
+      # If no direct match, check if target is an unambiguous child branch (e.g. 'boost' -> 'ai.boost', 'context' -> 'ai.context')
+      if matching_cmds.empty? && !target.include?('.')
+        matching_branches = all_cmds.keys.map { |c| c.sub(/^:/, '').strip }.select do |c|
+          c.downcase.include?(".#{target}.")
+        end
+        if !matching_branches.empty?
+          first_match = matching_branches.first.downcase
+          idx = first_match.index(".#{target}.")
+          target = first_match[0..(idx + target.length)]
+          matching_cmds = all_cmds.keys.map { |c| c.sub(/^:/, '').strip }.select do |c|
+            c.downcase.start_with?("#{target}.")
+          end
+        end
+      end
 
       # Special mapping: if target is 'toilet', include both 'toilet.*' and 'unix.toilet.*'
       if target == 'toilet'
-        subs += all_cmds.keys.map { |c| c.sub(/^:/, '') }.select { |c| c.start_with?("unix.toilet.") || c.start_with?("toilet.") }
+        matching_cmds += all_cmds.keys.map { |c| c.sub(/^:/, '') }.select { |c| c.start_with?("unix.toilet.") || c.start_with?("toilet.") }
       end
-      subs = subs.uniq.sort
+      matching_cmds = matching_cmds.uniq.sort
 
-      if !subs.empty?
-        formatted = subs.map { |c| ":#{c}" }
-        m.reply("#{m.user.nick}: Subcommands for :#{target} (#{formatted.length}): " + formatted.join(" "))
-        m.reply("(Use :help <subcommand> for usage and options)")
+      if !matching_cmds.empty?
+        prefix_pattern = /\A#{Regexp.escape(target)}\./i
+        immediate_words = {}
+
+        matching_cmds.each do |c|
+          remainder = c.sub(prefix_pattern, '')
+          parts = remainder.split('.')
+          word = parts.first.downcase
+          has_children = parts.length > 1 || matching_cmds.any? { |other| other.downcase.start_with?("#{target}.#{word}.") }
+          immediate_words[word] ||= has_children
+          immediate_words[word] = true if has_children
+        end
+
+        items = immediate_words.keys.sort.map do |word|
+          immediate_words[word] ? "#{word}*" : word
+        end
+
+        chunks = []
+        current_chunk = []
+        current_len = 0
+        items.each do |item|
+          if current_len + item.length + 1 > 360
+            chunks << current_chunk.join(" ")
+            current_chunk = [item]
+            current_len = item.length
+          else
+            current_chunk << item
+            current_len += item.length + 1
+          end
+        end
+        chunks << current_chunk.join(" ") unless current_chunk.empty?
+
+        m.reply("#{m.user.nick}: subcommands for :#{target}:")
+        chunks.each do |chunk|
+          m.reply("  " + chunk)
+        end
         return
       end
 
