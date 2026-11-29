@@ -86,25 +86,28 @@ class Unixfun
       matched = fonts.select { |f| f.match?(rx) }
       if matched.empty?
         m.reply "#{m.user.nick}: no fonts matched '#{filter}'."
+      elsif matched.length <= 15
+        m.reply "#{m.user.nick}: #{matched.length} font(s) matched '#{filter}': " + matched.join(", ")
       else
-        m.reply "#{m.user.nick}: #{matched.length} font(s) matched '#{filter}': " + matched.take(25).join(", ")
-        m.reply "...plus #{matched.length - 25} more" if matched.length > 25
+        selection = matched.take(15).join(", ")
+        m.reply "#{m.user.nick}: #{matched.length} fonts matched! First 15: #{selection}"
+        title = "TOIlet/FIGlet fonts matching '#{filter}' (#{matched.length} fonts)"
+        link = paste(matched.join("\n"), title)
+        if link
+          m.reply "#{m.user.nick}: for the rest, pls refer to: #{link}"
+        else
+          m.reply "#{m.user.nick}: (plus #{matched.length - 15} more)"
+        end
       end
     else
+      selection = fonts.take(15).join(", ")
+      m.reply "#{m.user.nick}: #{fonts.length} fonts available! First 15: #{selection}"
       title = "TOIlet/FIGlet Fonts (#{fonts.length} available)"
-      link = nil
-      begin
-        link = paste(fonts.join("\n"), title)
-      rescue
-      end
-
+      link = paste(fonts.join("\n"), title)
       if link
-        m.reply "#{m.user.nick}: #{fonts.length} fonts available! Full list: #{link} (or use :toilet.fonts <query> to search)"
-      else
-        popular = %w[standard slant shadow big banner digital mini pagga future block ascii12 mono12 wideterm]
-        m.reply "#{m.user.nick}: #{fonts.length} fonts available! Popular: " + popular.join(", ") + " (use :toilet.fonts <search> to filter)"
+        m.reply "#{m.user.nick}: for the rest, pls refer to: #{link}"
       end
-      m.reply "Usage: :toilet -f <font> [--rainbow|--metal] [-F border] <text>"
+      m.reply "Usage: :toilet -f <font> [--rainbow|--metal] [-F border] <text> (or :toilet.fonts <search> to filter)"
     end
   end
 

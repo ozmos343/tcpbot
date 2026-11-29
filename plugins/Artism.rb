@@ -18,7 +18,7 @@ class Artism
   set :prefix, /^:/
 
   @clist = %w{
-    art art.play art.random art.list
+    art art.play art.random art.list art.search art.query
     art.listen art.done art.cancel art.status
     art.user art.mine art.info
   }
@@ -26,7 +26,9 @@ class Artism
   @@commands["art"] = ":art [<name>] - play art by <name>, or play random art if no name given"
   @@commands["art.play"] = ":art.play <name> - play a specific art file"
   @@commands["art.random"] = ":art.random - play a random art file"
-  @@commands["art.list"] = ":art.list [/regex/[i]] - list available art files with optional regex filter"
+  @@commands["art.list"] = ":art.list [/regex/[i]] - list available art files with optional filter"
+  @@commands["art.search"] = ":art.search <query> - search available art files (alias for :art.list)"
+  @@commands["art.query"] = ":art.query <query> - query available art files (alias for :art.list)"
   @@commands["art.listen"] = ":art.listen <name> - begin capturing pasted ANSI/ASCII art under <name>"
   @@commands["art.done"] = ":art.done - finish capturing and save art to SQLite with your provenance"
   @@commands["art.cancel"] = ":art.cancel - cancel the active art capture session"
@@ -43,8 +45,9 @@ class Artism
   match(/art\.random/, method: :artspew)
   match(/art\.rand/, method: :artspew)
 
-  match(/art\.list\s*$/, method: :artlist)
-  match(/art\.list (\/(.+)\/(i)?)/, method: :artlist)
+  match(/art\.list(?:\s+(.+))?$/, method: :artlist)
+  match(/art\.search(?:\s+(.+))?$/, method: :artlist)
+  match(/art\.query(?:\s+(.+))?$/, method: :artlist)
 
   match(/art\.listen\s+(?:\(?([^\)\s]+)\)?)/, method: :start_listen)
   match(/art\.capture\s+(?:\(?([^\)\s]+)\)?)/, method: :start_listen)
@@ -126,35 +129,40 @@ class Artism
     end
   end
 
-  def artlist(m, *args)
-    regex, target, cs = args
-    response = "#{m.user.nick}: "
+  def artlist(m, query = nil)
     list = []
-    if regex.nil?
+    if query.nil? || query.strip.empty?
       list = @files
     else
-      sluice = cs.nil? ? /#{target}/ : /#{target}/i
+      clean_q = query.strip
+      sluice = if clean_q =~ /^\/(.+)\/([iI])?$/
+        $2 ? Regexp.new($1, Regexp::IGNORECASE) : Regexp.new($1)
+      else
+        Regexp.new(Regexp.escape(clean_q), Regexp::IGNORECASE)
+      end rescue /#{Regexp.escape(clean_q)}/i
+
       list = @files.select { |f| f.encode('UTF-8', invalid: :replace, undef: :replace).match?(sluice) }
     end
 
-    if list.length > 20
-      title = "ANSI Art List"
-      title << " (#{regex})" if regex
-      code = list.join("\n")
-      begin
-        link = paste(code, title)
-        if link.nil?
-          response << "#{list.length} results were found. First 15: " << list.take(15).join(", ")
-        else
-          response << "#{list.length} results were found; please visit #{link} to see the full list"
-        end
-      rescue => ex
-        response << Util::Util.instance.getExcuse << " (showing first 15): " << list.take(15).join(", ")
-      end
-    else
-      response << "here are the #{list.length} result(s) found.\n" << list.join(", ")
+    if list.empty?
+      m.reply "#{m.user.nick}: no art files matched '#{query}'."
+      return
     end
-    m.reply response
+
+    if list.length <= 15
+      m.reply "#{m.user.nick}: #{list.length} result(s) found: " + list.join(", ")
+    else
+      selection = list.take(15).join(", ")
+      m.reply "#{m.user.nick}: #{list.length} results found! First 15: #{selection}"
+
+      title = query ? "ANSI Art matching '#{query}' (#{list.length} files)" : "ANSI Art List (#{list.length} files)"
+      link = paste(list.join("\n"), title)
+      if link
+        m.reply "#{m.user.nick}: for the rest, pls refer to: #{link}"
+      else
+        m.reply "#{m.user.nick}: (plus #{list.length - 15} more)"
+      end
+    end
   end
 
   # ==========================================
@@ -316,17 +324,18 @@ class Artism
       "#{r['name']}#{lines_info}"
     end
 
-    if items.length > 20
-      title = "Art saved by #{target_author}"
-      code = items.join("\n")
-      begin
-        link = paste(code, title)
-        m.reply "#{m.user.nick}: '#{target_author}' saved #{items.length} art pieces: #{link}"
-      rescue
-        m.reply "#{m.user.nick}: '#{target_author}' saved #{items.length} art pieces (showing first 15): " + items.take(15).join(", ")
-      end
-    else
+    if items.length <= 15
       m.reply "#{m.user.nick}: art saved by '#{target_author}' (#{items.length}): " + items.join(", ")
+    else
+      selection = items.take(15).join(", ")
+      m.reply "#{m.user.nick}: '#{target_author}' saved #{items.length} art pieces! First 15: #{selection}"
+      title = "Art saved by #{target_author} (#{items.length} pieces)"
+      link = paste(items.join("\n"), title)
+      if link
+        m.reply "#{m.user.nick}: for the rest, pls refer to: #{link}"
+      else
+        m.reply "#{m.user.nick}: (plus #{items.length - 15} more)"
+      end
     end
   end
 

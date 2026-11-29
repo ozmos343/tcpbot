@@ -1,6 +1,8 @@
 #!/usr/bin/env ruby
 
 require 'pathname'
+require 'net/http'
+require 'uri'
 require 'cinch'
 require_relative 'CinchPatch.rb'
 require 'json'
@@ -484,13 +486,16 @@ module Util
   end
 
   class BotFamily
+    @@family ||= {}
+    @@workers ||= {}
+
     def self.instance
       @@instance ||= new
     end
 
     def initialize
-      @@family = {}
-      @@workers = {}
+      @@family ||= {}
+      @@workers ||= {}
     end
 
     def get(name)
@@ -652,22 +657,38 @@ module Util
   module PasteMaker
     def paste(post, title = nil, language = nil)
       title ||= ""
-      content = "#{title}\n#{post}"
+      content = title.empty? ? post : "#{title}\n\n#{post}"
+
+      # 1. Try dpaste.org (fast, reliable HTTPS)
       begin
-        uri = URI('http://sprunge.us')
-        res = Net::HTTP.post_form(uri, 'sprunge' => content)
+        uri = URI.parse('https://dpaste.org/api/')
+        res = Net::HTTP.post_form(uri, 'content' => content, 'title' => title, 'expiry_days' => '7')
         if res.is_a?(Net::HTTPSuccess)
-          return res.body.strip
+          url = res.body.strip.tr('"', '')
+          return url if url.start_with?("http")
         end
       rescue => e
-        puts "[PasteMaker] Sprunge paste failed: #{e}"
+        puts "[PasteMaker] dpaste failed: #{e}"
       end
+
+      # 2. Try ix.io fallback
+      begin
+        uri = URI.parse('http://ix.io')
+        res = Net::HTTP.post_form(uri, 'f:1' => content)
+        if res.is_a?(Net::HTTPSuccess)
+          url = res.body.strip
+          return url if url.start_with?("http")
+        end
+      rescue => e
+        puts "[PasteMaker] ix.io failed: #{e}"
+      end
+
       nil
     end
   end
 
   module PluginHelper
-    @@commands = {}
+    @@commands ||= {}
 
     def commands
       @@commands.keys

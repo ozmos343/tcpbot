@@ -7,7 +7,6 @@ class SocialEyes
   include Util::PluginHelper
   def initialize(*args)
     super
-    puts "WATCH ME INITIALIZE " * 500
     @responses = [
       { :match => /^h$/i, :response => "h" },
       { :match => /^same\s*$/i, :response => "[✔] Same" },
@@ -71,7 +70,6 @@ class SocialEyes
     if @actions.empty?
       puts "I AM SMOKING ON THAT CRACK MY GUY\n"*100
     end
-    puts ("ACTIONS "*20 << "\n") * 50
     puts @actions.inspect
     return @actions.find{ |i| i.test msg }
   end

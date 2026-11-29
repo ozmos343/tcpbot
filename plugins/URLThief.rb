@@ -14,35 +14,48 @@ class URLThief
   @@commands["url.rand"] = ":url.rand - spit out a random url from the url db"
   match /url$/, method: :url_rand
   match /url\.rand/, method: :url_rand
-  @@commands["url.find"] = ":url.find </regex/> - search through url list to find any matching urls?!!?"
-  @@commands["url.list"] = ":url.list </regex/> - search through url list to find any matching urls?!!?"
-  match /url\.(find|list) \/(.+?)\//, method: :url_find
+  @@commands["url.find"] = ":url.find [<query>|/<regex>/] - search through url list to find matching urls"
+  @@commands["url.list"] = ":url.list [<query>|/<regex>/] - list/search through stored urls"
+  match /url\.(find|list)(?:\s+(.+))?$/, method: :url_find
 
 
-  def url_find(m, n, regex) 
-    db = Util::Util.instance.getCollection("extendobot","urls")
-    res = db.find({
-      "url" => /#{regex}/i
-    }).to_a
-    resp = "#{m.user.nick}: "
-    if(res.empty?)
-      resp << Util::Util.instance.getExcuse() << " (couldn't find anything matching /#{regex}/)"
-      puts "bong water"
-    else 
-      resp << "#{res.length} results found for /#{regex}/: " 
-      links = res.map {|e| e['url'] }.join("\n")
-      if(res.length > 10) 
-        puts "RES WAY TOO LONG"
-        p = paste(links, "Links matching /#{regex}/")
-        resp << p
-        puts "PASTE = #{p}"
-      else 
-        puts "res not too long: #{links}"
-        resp << "\n" << links
+  def url_find(m, action, query = nil) 
+    db = Util::Util.instance.getCollection("extendobot", "urls")
+
+    rx = if query && !query.strip.empty?
+      clean_q = query.strip
+      if clean_q =~ /^\/(.+)\/([iI])?$/
+        $2 ? Regexp.new($1, Regexp::IGNORECASE) : Regexp.new($1)
+      else
+        Regexp.new(Regexp.escape(clean_q), Regexp::IGNORECASE)
+      end rescue /#{Regexp.escape(clean_q)}/i
+    else
+      //
+    end
+
+    res = db.find({ "url" => rx }).to_a
+
+    if res.empty?
+      exc = Util::Util.instance.getExcuse
+      m.reply "#{m.user.nick}: #{exc} (couldn't find anything matching '#{query}')"
+      return
+    end
+
+    urls = res.map { |e| e['url'] }.compact.uniq
+
+    if urls.length <= 5
+      m.reply "#{m.user.nick}: #{urls.length} result(s) found for '#{query}': " + urls.join(", ")
+    else
+      selection = urls.take(5).join(", ")
+      m.reply "#{m.user.nick}: #{urls.length} results found for '#{query}'! First 5: #{selection}"
+      title = query ? "URLs matching '#{query}' (#{urls.length} links)" : "URLs List (#{urls.length} links)"
+      p = paste(urls.join("\n"), title)
+      if p
+        m.reply "#{m.user.nick}: for the rest, pls refer to: #{p}"
+      else
+        m.reply "#{m.user.nick}: (plus #{urls.length - 5} more)"
       end
     end
-    puts "URLTHIEF resp: #{resp}"
-    m.reply(resp)
   end
 
   def url_rand(m)

@@ -17,9 +17,9 @@ servers = utils.getServers
 servers.each do |serv|
   if serv['autoconnect'].to_i == 1 || serv['autoconnect'] == true
     bots.add(serv)
-    puts "[Extendobot] Autoconnecting to #{serv['name']} (#{serv['host']})"
+    puts "[ozbot] Autoconnecting to #{serv['name']} (#{serv['host']})"
   else
-    puts "[Extendobot] Ignoring disabled server: #{serv['name']}"
+    puts "[ozbot] Ignoring disabled server: #{serv['name']}"
   end
 end
 

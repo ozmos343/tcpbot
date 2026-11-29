@@ -77,7 +77,12 @@ module Util
       puts "[HotReloader] Reloaded #{core_count}/#{core_files.length} core files."
 
       # 3. Reload plugins on all active bot instances
-      bots = Util::BotFamily.instance.all rescue []
+      bots = []
+      begin
+        bots = ::Util::BotFamily.instance.all
+      rescue => e
+        puts "[HotReloader] Failed to get bots from BotFamily: #{e.class}: #{e.message}"
+      end
       bots.each do |ibot|
         ibot.reload_plugins if ibot.respond_to?(:reload_plugins)
       end
