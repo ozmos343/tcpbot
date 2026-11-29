@@ -98,7 +98,6 @@ class Artism
 
   def play_art(m, art)
     art = art.strip
-    response = ""
     exc = Util::Util.instance.getExcuse
     row = art_db.get_first_row(
       "SELECT a.name, a.author, a.created_at, b.content FROM art a JOIN blobs b ON a.blob_id = b.blob_id WHERE a.name = ? OR a.name LIKE ? LIMIT 1",
@@ -106,18 +105,18 @@ class Artism
     )
 
     if row.nil?
-      response << "#{m.user.nick}: #{exc} (#{art} does not appear to EXIST smfh lern2type)"
+      m.reply "#{m.user.nick}: #{exc} (#{art} does not appear to EXIST smfh lern2type)"
     else
       begin
         author_tag = row['author'] ? " [saved by: #{row['author']}]" : ""
-        response << "%s %s%s\n" % [Format(:red, "Now playing: "), Format(:red, :bold, row['name']), author_tag]
+        header = "%s %s%s" % [Format(:red, "Now playing: "), Format(:red, :bold, row['name']), author_tag]
         raw_art = Zlib::Inflate.inflate(row['content'])
-        response << raw_art
+        lines = raw_art.split(/\r?\n/)
+        send_throttled_lines(m, lines, header: header, group_size: 4, line_delay: 0.35, group_delay: 1.2)
       rescue => e
-        response = "#{m.user.nick}: #{exc}\n(THERE WAS A FUCKIN ERROR OR SOME SHIT IDK: #{e})"
+        m.reply "#{m.user.nick}: #{exc}\n(THERE WAS A FUCKIN ERROR OR SOME SHIT IDK: #{e})"
       end
     end
-    m.reply response
   end
 
   def artspew(m)

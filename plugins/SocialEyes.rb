@@ -82,9 +82,7 @@ class SocialEyes
   end
   include Cinch::Plugin
   listen_to :message
-  $responses = 
-  #puts $can_speak.inspect
-  $offset = 10
+
   def listen(m)
     msg = m.message
     #target = ""

@@ -1,57 +1,55 @@
 # encoding: utf-8
 require 'cinch'
 require_relative '../classes/Util.rb'
+
 class HHH
-	include Util::PluginHelper
-	include Cinch::Plugin
-	listen_to :message
-	$responses = {
-		:h => 
-			{ :match => /^h$/i, :response => "h" },
-		:same =>
-			{ :match => /^same\s*/i, :response => "[✔] Same" },
-		:hi =>
-			{ :match => /^hi$/i, :response => "yes helo" }
-	}
-	$can_speak = $responses.map { |k,v|
-		k.to_sym
-	}
-	#puts $can_speak.inspect
-	$offset = 10
-	def listen(m)
-		msg = m.message
-		target = ""
-		response = ""
-		#puts "canspeak: #{$can_speak.inspect}"
-		$responses.each { |k, v|
-			#puts "\ttrying #{msg} against #{v.inspect}"
-			if msg.match v[:match]
-				#puts "\t#{msg} matched #{v[:match]}"
-				target = k
-				#puts "\ttarget: #{target}, response: #{v[:response]}"
-				response = v[:response]
-			end
-		}
-		puts response.inspect
-		if(idx = $can_speak.find_index { |x| 
-			#puts "\tcomparing #{x} to #{target}"			
-			x == target
-		}) 
-			m.reply response
-			#puts "deleting #{target}"
-			$can_speak.delete(target)
-			$can_speak.delete("")
-			#puts $can_speak.inspect
-		end
-		Timer($offset, {:shots => 1}) do 
-			unless target == "" or target == nil
-			#puts "\tpushing #{target} back into canspeak"
-				$can_speak.push target
-			end
-		end if idx
-		
-	end
-	
+  include Util::PluginHelper
+  include Cinch::Plugin
+
+  listen_to :message
+
+  def initialize(*args)
+    super
+    @responses = {
+      :h    => { :match => /^h$/i, :response => "h" },
+      :same => { :match => /^same\s*$/i, :response => "[✔] Same" },
+      :hi   => { :match => /^hi$/i, :response => "yes helo" }
+    }
+    @can_speak = @responses.keys
+    @offset = 10
+    @mutex = Mutex.new
+  end
+
+  def listen(m)
+    msg = m.message
+    target = nil
+    response = nil
+
+    @responses.each do |k, v|
+      if msg.match(v[:match])
+        target = k
+        response = v[:response]
+        break
+      end
+    end
+
+    return unless target && response
+
+    can_reply = false
+    @mutex.synchronize do
+      if @can_speak.include?(target)
+        can_reply = true
+        @can_speak.delete(target)
+      end
+    end
+
+    if can_reply
+      m.reply response
+      Timer(@offset, shots: 1) do
+        @mutex.synchronize do
+          @can_speak << target unless @can_speak.include?(target)
+        end
+      end
+    end
+  end
 end
-		
-	

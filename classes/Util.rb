@@ -570,7 +570,7 @@ module Util
           name = serv_name || util.hton(host)
 
           c.server_queue_size = 4096
-          c.messages_per_second = 512
+          c.messages_per_second = 4
 
           nick_row = conf.find({ 'key' => 'nick', 'server' => name }).first
           nickname = nick_row ? nick_row['val'] : '[0]'
@@ -692,6 +692,37 @@ module Util
 
     def commands
       @@commands.keys
+    end
+
+    # Flood-safe throttled line streamer for ANSI art and multi-line banners
+    def send_throttled_lines(m, lines, header: nil, group_size: 4, line_delay: 0.35, group_delay: 1.2)
+      return if lines.nil? || lines.empty?
+
+      # Send header first if present
+      m.reply header if header && !header.empty?
+
+      clean_lines = lines.is_a?(String) ? lines.split(/\r?\n/) : lines.map(&:to_s)
+      clean_lines = clean_lines.map(&:chomp).reject { |l| l.strip.empty? }
+      return if clean_lines.empty?
+
+      # If output is short (<= group_size), send immediately
+      if clean_lines.length <= group_size
+        clean_lines.each { |line| m.reply line }
+        return
+      end
+
+      # For longer outputs, engage group throttling in a background thread
+      # so the bot event loop is not blocked
+      Thread.new do
+        clean_lines.each_slice(group_size).with_index do |slice, group_idx|
+          sleep group_delay if group_idx > 0
+
+          slice.each_with_index do |line, line_idx|
+            sleep line_delay if line_idx > 0
+            m.reply line
+          end
+        end
+      end
     end
   end
 

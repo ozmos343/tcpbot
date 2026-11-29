@@ -162,9 +162,7 @@ class Unixfun
     # Try pure Ruby TOIlet engine first (portable, packaged fonts)
     begin
       lines = @toilet.render(text, font_name: font || 'standard', filters: filters, format: :irc)
-      lines.take(12).each do |line|
-        m.reply line unless line.strip.empty?
-      end
+      send_throttled_lines(m, lines, group_size: 4, line_delay: 0.3, group_delay: 1.0)
       return
     rescue => err
       # Fallback to system binary if available
@@ -174,11 +172,10 @@ class Unixfun
       cmd_parts << "--" << text
 
       escaped_cmd = cmd_parts.map(&:shellescape).join(" ")
-      res = Util::Sandbox.exec_command(escaped_cmd, timeout_sec: 4.0, max_lines: 10)
+      res = Util::Sandbox.exec_command(escaped_cmd, timeout_sec: 4.0, max_lines: 100)
       if res[:success]
-        res[:output].each_line do |line|
-          m.reply line.chomp unless line.strip.empty?
-        end
+        output_lines = res[:output].split(/\r?\n/).reject { |l| l.strip.empty? }
+        send_throttled_lines(m, output_lines, group_size: 4, line_delay: 0.3, group_delay: 1.0)
       else
         m.reply "#{m.user.nick}: [TOIlet Error] #{err.message}"
       end

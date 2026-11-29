@@ -16,7 +16,8 @@ module Util
       end
 
       def load_font!
-        lines = File.readlines(@file_path, encoding: 'UTF-8', invalid: :replace, undef: :replace)
+        raw = File.binread(@file_path)
+        lines = raw.encode('UTF-8', 'binary', invalid: :replace, undef: :replace, replace: '').lines
         header = lines[0]
         unless header =~ /^[tf]lf2a(.)\s+(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\d+)/
           raise "Invalid FIGlet/TOIlet font header in #{@file_path}"
