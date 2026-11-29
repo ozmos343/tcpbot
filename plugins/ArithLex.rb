@@ -1,0 +1,291 @@
+# frozen_string_literal: true
+
+require 'cinch'
+require_relative '../classes/Util'
+require_relative '../classes/PluginBase'
+
+# ArithLex
+#
+# Arithmetic-coding and interval-slicing text/number converter.
+# Turns numbers in [0.0, 1.0)—or non-negative integers like 42 treated as "0.42"—into text
+# by stepping through sub-intervals weighted by a live character-bigram/unigram lexicon.
+#
+# Listens to channel traffic, learns transition probabilities scoped by server:channel,
+# and exposes :arith <num>, :arith.encode <text>, :arith.stats, and :arith.clear.
+#
+# @author [0] Core Team
+class ArithLex < PluginBase
+  END_SYM = "<END>"
+  SMOOTH_ALPHA = 0.05
+
+  cmd "arith <num>", desc: ":arith <num> - decode a float in [0, 1) or integer like 42 ('0.42') via the live lexicon", method: :decode_cmd
+  subcmd "arith", "encode <text>", desc: ":arith.encode <text> - map short text into a [0, 1) number via current intervals", method: :encode_cmd
+  subcmd "arith", "stats", desc: ":arith.stats - show lexicon size and observed message count for this scope", method: :stats_cmd
+  subcmd "arith", "clear", desc: ":arith.clear - (Mod) reset lexicon counts for this channel/server", acl: 50, method: :clear_cmd
+
+  listen_to :channel, method: :on_channel_message
+
+  def initialize(*args)
+    super
+    init_db!
+  end
+
+  def on_channel_message(m)
+    return if m.message.nil?
+    msg = m.message.strip
+    return if msg.empty? || msg.start_with?(":")
+
+    scope = lex_scope(m)
+    tokens = normalize_tokens(msg)
+    return if tokens.empty?
+
+    async(m) do
+      record_sequence(scope, tokens)
+    end
+  end
+
+  def decode_cmd(m, num_str)
+    x = parse_unit_number(num_str)
+    unless x
+      m.reply("#{m.user.nick}: give a number in [0.0, 1.0) or a non-negative integer like 42")
+      return
+    end
+
+    async(m) do
+      scope = lex_scope(m)
+      model = load_model(scope)
+      if model[:vocab].length <= 1
+        m.reply("#{m.user.nick}: lexicon is empty for #{scope} (need observed channel traffic first)")
+        next
+      end
+
+      text = decode_from_model(model, x, max_len: 48)
+      m.reply("#{m.user.nick}: #{text.inspect} (x=#{format('%.10f', x)})")
+    end
+  end
+
+  def encode_cmd(m, text)
+    scope = lex_scope(m)
+    tokens = normalize_tokens(text)
+    if tokens.empty?
+      m.reply("#{m.user.nick}: nothing alphanumeric/space to encode")
+      return
+    end
+
+    async(m) do
+      model = load_model(scope)
+      if model[:vocab].length <= 1
+        m.reply("#{m.user.nick}: lexicon is empty for #{scope} (need observed channel traffic first)")
+        next
+      end
+
+      begin
+        val = encode_with_model(model, tokens)
+        m.reply("#{m.user.nick}: #{format('%.15f', val)}")
+      rescue ArgumentError => e
+        m.reply("#{m.user.nick}: cannot encode: #{e.message}")
+      end
+    end
+  end
+
+  def stats_cmd(m)
+    scope = lex_scope(m)
+    docs = db("arith_lex").find({ "scope" => scope }).to_a
+    msg_doc = docs.find { |d| d["kind"] == "meta" }
+    n_msgs = msg_doc ? msg_doc["messages"].to_i : 0
+    n_edges = docs.count { |d| d["kind"] == "edge" }
+    m.reply("#{m.user.nick}: scope=#{scope} | messages=#{n_msgs} | transitions=#{n_edges}")
+  end
+
+  def clear_cmd(m)
+    scope = lex_scope(m)
+    db("arith_lex").delete_many({ "scope" => scope })
+    m.reply("#{m.user.nick}: cleared arith lexicon for #{scope}")
+  end
+
+  private
+
+  def init_db!
+    db_raw = Util::Util.instance.instance_variable_get(:@db)
+    return unless db_raw
+
+    db_raw.execute(<<~SQL)
+      CREATE TABLE IF NOT EXISTS arith_lex (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        prev TEXT,
+        next TEXT,
+        count INTEGER DEFAULT 0,
+        messages INTEGER DEFAULT 0,
+        updated_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_arith_lex_lookup ON arith_lex (scope, kind, prev, next);
+    SQL
+  rescue => e
+    puts "[ArithLex] Database schema init error: #{e.message}"
+  end
+
+  def lex_scope(m)
+    chan = target_name(m) || "global"
+    "#{server_id(m)}:#{chan}"
+  end
+
+  def normalize_tokens(str)
+    str.downcase.gsub(/[^a-z0-9 ]/, "").squeeze(" ").strip.chars
+  end
+
+  def parse_unit_number(raw)
+    s = raw.to_s.strip
+    return nil if s.empty?
+
+    if s.match?(/\A\d+\z/)
+      val = "0.#{s}".to_f
+      return val < 1.0 ? val : Math.nextafter(1.0, 0.0)
+    end
+
+    if s.match?(/\A(?:\d+\.\d*|\.\d+)\z/)
+      val = Float(s)
+      return nil if val.nan? || val.infinite? || val < 0.0
+      return val < 1.0 ? val : Math.nextafter(1.0, 0.0)
+    end
+
+    nil
+  rescue ArgumentError
+    nil
+  end
+
+  def record_sequence(scope, chars)
+    # 1. Aggregate transitions in-memory for this message
+    edge_counts = Hash.new(0)
+    prev = nil
+    (chars + [END_SYM]).each do |sym|
+      key = prev || "<START>"
+      edge_counts[[key, sym]] += 1
+      prev = sym == END_SYM ? nil : sym
+    end
+
+    db_raw = Util::Util.instance.instance_variable_get(:@db)
+    return unless db_raw
+
+    # 2. Persist in a single fast atomic transaction
+    db_raw.transaction do
+      meta = db_raw.get_first_row("SELECT id, messages FROM arith_lex WHERE scope = ? AND kind = 'meta'", [scope])
+      now = Time.now.to_i
+      if meta
+        db_raw.execute("UPDATE arith_lex SET messages = messages + 1, updated_at = ? WHERE id = ?", [now, meta['id']])
+      else
+        db_raw.execute("INSERT INTO arith_lex (scope, kind, messages, updated_at) VALUES (?, 'meta', 1, ?)", [scope, now])
+      end
+
+      edge_counts.each do |(prev_key, next_sym), delta|
+        existing = db_raw.get_first_row(
+          "SELECT id, count FROM arith_lex WHERE scope = ? AND kind = 'edge' AND prev = ? AND next = ?",
+          [scope, prev_key, next_sym]
+        )
+        if existing
+          db_raw.execute("UPDATE arith_lex SET count = count + ? WHERE id = ?", [delta, existing['id']])
+        else
+          db_raw.execute(
+            "INSERT INTO arith_lex (scope, kind, prev, next, count) VALUES (?, 'edge', ?, ?, ?)",
+            [scope, prev_key, next_sym, delta]
+          )
+        end
+      end
+    end
+  rescue SQLite3::BusyException => e
+    # Retry once on busy
+    sleep 0.1
+    retry
+  rescue => e
+    puts "[ArithLex] record_sequence error: #{e.message}"
+  end
+
+  def load_model(scope)
+    edges = db("arith_lex").find({ "scope" => scope, "kind" => "edge" }).to_a
+    by_prev = Hash.new { |h, k| h[k] = {} }
+    unigrams = Hash.new(0)
+    vocab_set = { END_SYM => true }
+
+    edges.each do |row|
+      p = row["prev"]
+      n = row["next"]
+      c = row["count"].to_i
+      by_prev[p][n] = c
+      unigrams[n] += c
+      vocab_set[n] = true
+      vocab_set[p] = true unless p == "<START>"
+    end
+
+    unigrams[END_SYM] = [unigrams[END_SYM], 1].max
+    {
+      by_prev: by_prev,
+      unigrams: unigrams,
+      vocab: vocab_set.keys.sort
+    }
+  end
+
+  def step_intervals(model, prev_key, low, high)
+    vocab = model[:vocab]
+    uni   = model[:unigrams]
+    total_uni = [uni.values.sum.to_f, 1.0].max
+    counts = model[:by_prev][prev_key] || {}
+    total_ctx = counts.values.sum.to_f
+
+    weights = vocab.map do |sym|
+      ctx_prob = total_ctx > 0 ? (counts[sym].to_f / total_ctx) : 0.0
+      uni_prob = uni[sym].to_f / total_uni
+      w = (1.0 - SMOOTH_ALPHA) * ctx_prob + SMOOTH_ALPHA * uni_prob
+      [sym, [w, 1e-7].max]
+    end
+
+    sum_w = weights.sum { |_, w| w }
+    span  = high - low
+    acc   = 0.0
+
+    weights.map do |sym, w|
+      l = low + (acc / sum_w) * span
+      acc += w
+      h = low + (acc / sum_w) * span
+      [sym, l, h]
+    end
+  end
+
+  def decode_from_model(model, x, max_len: 48)
+    return "" if model[:vocab].length <= 1
+
+    low = 0.0
+    high = 1.0
+    prev_key = "<START>"
+    out = +""
+
+    max_len.times do
+      segs = step_intervals(model, prev_key, low, high)
+      chosen = segs.find { |_, l, h| x >= l && x < h } || segs.last
+      sym, low, high = chosen
+      break if sym == END_SYM
+
+      out << sym
+      prev_key = sym
+    end
+
+    out
+  end
+
+  def encode_with_model(model, tokens)
+    low = 0.0
+    high = 1.0
+    prev_key = "<START>"
+
+    (tokens + [END_SYM]).each do |sym|
+      segs = step_intervals(model, prev_key, low, high)
+      match = segs.find { |s, _, _| s == sym }
+      raise ArgumentError, "unseen symbol #{sym}" unless match
+
+      _, low, high = match
+      prev_key = sym == END_SYM ? "<START>" : sym
+    end
+
+    (low + high) / 2.0
+  end
+end

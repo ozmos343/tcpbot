@@ -434,9 +434,21 @@ module Util
           PRIMARY KEY(server, target, nick)
         );
 
+        CREATE TABLE IF NOT EXISTS arith_lex (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          scope TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          prev TEXT,
+          next TEXT,
+          count INTEGER DEFAULT 0,
+          messages INTEGER DEFAULT 0,
+          updated_at INTEGER
+        );
+
         CREATE INDEX IF NOT EXISTS idx_ai_usage_provider_time ON ai_usage_ledger(provider, timestamp);
         CREATE INDEX IF NOT EXISTS idx_ai_usage_user ON ai_usage_ledger(user);
         CREATE INDEX IF NOT EXISTS idx_ai_sessions_lookup ON ai_sessions(server, target, name);
+        CREATE INDEX IF NOT EXISTS idx_arith_lex_lookup ON arith_lex(scope, kind, prev, next);
       SQL
 
       # Seed default excuses if empty
