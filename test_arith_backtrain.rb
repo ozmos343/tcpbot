@@ -102,7 +102,7 @@ m_dec_pm = MockMessage.new(bot, ":arith 42", channel: nil)
 arith.decode_cmd(m_dec_pm, "42")
 sleep 0.8
 puts "  PM decode ':arith 42': #{m_dec_pm.replies.last}"
-raise "Expected global decode in PM" unless m_dec_pm.replies.last.include?("x=0.4200000000")
+raise "Expected global decode in PM" unless m_dec_pm.replies.last.include?("x=0.42")
 
 # Decode in an UNTRAINED channel (should fall back to global model seamlessly!)
 m_dec_fallback = MockMessage.new(bot, ":arith 42", channel: "#emptychan")

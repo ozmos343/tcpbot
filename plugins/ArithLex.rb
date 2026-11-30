@@ -17,7 +17,7 @@ require_relative '../classes/AnsiFilter'
 # @author [0] Core Team
 class ArithLex < PluginBase
   END_SYM = "<END>" unless const_defined?(:END_SYM)
-  SMOOTH_ALPHA = 0.05 unless const_defined?(:SMOOTH_ALPHA)
+  SMOOTH_ALPHA = Rational(1, 20) unless const_defined?(:SMOOTH_ALPHA)
 
   # Standard commands (scoped to channel, with automatic global fallback)
   cmd "arith <num>", desc: ":arith <num> - decode a float in [0, 1) or integer like 42 ('0.42') via live lexicon (channel/global)", method: :decode_cmd
@@ -62,7 +62,7 @@ class ArithLex < PluginBase
   def decode_cmd(m, num_str, force_global: false)
     x = parse_unit_number(num_str)
     unless x
-      m.reply("#{m.user.nick}: give a number in [0.0, 1.0) or a non-negative integer like 42")
+      m.reply("#{m.user.nick}: give a number in [0.0, 1.0), fraction like 3/7, or non-negative integer like 42")
       return
     end
 
@@ -84,9 +84,10 @@ class ArithLex < PluginBase
         next
       end
 
-      text = decode_from_model(model, x, max_len: 48)
+      text = decode_from_model(model, x, max_len: 64)
       scope_label = scope.end_with?(":global") ? " [global]" : ""
-      m.reply("#{m.user.nick}: #{text.inspect}#{scope_label} (x=#{format('%.10f', x)})")
+      dec_str = rational_to_decimal_str(x, 10)
+      m.reply("#{m.user.nick}: #{text.inspect}#{scope_label} (x=#{dec_str})")
     end
   end
 
@@ -122,7 +123,8 @@ class ArithLex < PluginBase
       begin
         val = encode_with_model(model, tokens)
         scope_label = scope.end_with?(":global") ? " [global]" : ""
-        m.reply("#{m.user.nick}: #{format('%.15f', val)}#{scope_label}")
+        dec_str = rational_to_decimal_str(val, 20)
+        m.reply("#{m.user.nick}: #{dec_str}#{scope_label}")
       rescue ArgumentError => e
         m.reply("#{m.user.nick}: cannot encode: #{e.message}")
       end
@@ -375,20 +377,34 @@ class ArithLex < PluginBase
     s = raw.to_s.strip
     return nil if s.empty?
 
+    # Explicit fraction string like "21/50" or "3/7"
+    if s.match?(%r{\A\d+/\d+\z})
+      r = Rational(s)
+      return (r >= 0 && r < 1) ? r : nil
+    end
+
+    # Non-negative integer like "42" -> Rational(42, 100) = 0.42
     if s.match?(/\A\d+\z/)
-      val = "0.#{s}".to_f
-      return val < 1.0 ? val : Math.nextafter(1.0, 0.0)
+      return Rational(s.to_i, 10**s.length)
     end
 
+    # Decimal like 0.220883... or .42
     if s.match?(/\A(?:\d+\.\d*|\.\d+)\z/)
-      val = Float(s)
-      return nil if val.nan? || val.infinite? || val < 0.0
-      return val < 1.0 ? val : Math.nextafter(1.0, 0.0)
+      r = Rational(s)
+      return (r >= 0 && r < 1) ? r : nil
     end
 
     nil
-  rescue ArgumentError
+  rescue ArgumentError, ZeroDivisionError
     nil
+  end
+
+  def rational_to_decimal_str(rat, precision = 20)
+    return "0.0" if rat.nil? || rat.zero?
+    scaled = (rat.numerator * (10**precision)) / rat.denominator
+    str = scaled.to_s.rjust(precision, '0')
+    res = "0.#{str}".sub(/0+\z/, '')
+    res.end_with?(".") ? "#{res}0" : res
   end
 
   def record_sequence(scopes, chars)
@@ -468,20 +484,23 @@ class ArithLex < PluginBase
   def step_intervals(model, prev_key, low, high)
     vocab = model[:vocab]
     uni   = model[:unigrams]
-    total_uni = [uni.values.sum.to_f, 1.0].max
+    total_uni = [uni.values.sum, 1].max
     counts = model[:by_prev][prev_key] || {}
-    total_ctx = counts.values.sum.to_f
+    total_ctx = counts.values.sum
 
     weights = vocab.map do |sym|
-      ctx_prob = total_ctx > 0 ? (counts[sym].to_f / total_ctx) : 0.0
-      uni_prob = uni[sym].to_f / total_uni
-      w = (1.0 - SMOOTH_ALPHA) * ctx_prob + SMOOTH_ALPHA * uni_prob
-      [sym, [w, 1e-7].max]
+      ctx_count = counts[sym].to_i
+      uni_count = uni[sym].to_i
+      ctx_prob = total_ctx > 0 ? Rational(ctx_count, total_ctx) : Rational(0, 1)
+      uni_prob = Rational(uni_count, total_uni)
+      w = (Rational(1, 1) - SMOOTH_ALPHA) * ctx_prob + SMOOTH_ALPHA * uni_prob
+      w = Rational(1, 10_000_000) if w <= 0
+      [sym, w]
     end
 
     sum_w = weights.sum { |_, w| w }
     span  = high - low
-    acc   = 0.0
+    acc   = Rational(0, 1)
 
     weights.map do |sym, w|
       l = low + (acc / sum_w) * span
@@ -491,11 +510,11 @@ class ArithLex < PluginBase
     end
   end
 
-  def decode_from_model(model, x, max_len: 48)
+  def decode_from_model(model, x, max_len: 64)
     return "" if model[:vocab].length <= 1
 
-    low = 0.0
-    high = 1.0
+    low = Rational(0, 1)
+    high = Rational(1, 1)
     prev_key = "<START>"
     out = +""
 
@@ -507,25 +526,31 @@ class ArithLex < PluginBase
 
       out << sym
       prev_key = sym
+
+      # Repetition loop guard (catches absorbing deterministic cycles)
+      if out.length >= 12 && out.match?(/(.{2,6})\1{2,}\z/)
+        out.sub!(/(.{2,6})\1{2,}\z/, '\1')
+        break
+      end
     end
 
     out
   end
 
   def encode_with_model(model, tokens)
-    low = 0.0
-    high = 1.0
+    low = Rational(0, 1)
+    high = Rational(1, 1)
     prev_key = "<START>"
 
     (tokens + [END_SYM]).each do |sym|
       segs = step_intervals(model, prev_key, low, high)
       match = segs.find { |s, _, _| s == sym }
-      raise ArgumentError, "unseen symbol #{sym}" unless match
+      raise ArgumentError, "unseen symbol #{sym.inspect}" unless match
 
       _, low, high = match
       prev_key = sym == END_SYM ? "<START>" : sym
     end
 
-    (low + high) / 2.0
+    (low + high) / 2
   end
 end

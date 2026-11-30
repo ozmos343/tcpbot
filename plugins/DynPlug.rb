@@ -94,18 +94,12 @@ class DynPlug
 			m.reply("#{m.user.nick}: your access level is not high enough for this command.")
 			return
 		end
-		if(File.exist?("./plugins/#{modname}.rb")) 
-				
-			ibot = Util::BotFamily.instance.get(Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")).bot
-			i = ibot.plugins.find_index { |x| x.class == Kernel.const_get(modname) }
-			if(i == nil) 
-				m.reply("#{modname} not loaded currently")
-			else 
-				ibot.plugins.unregister_plugin(ibot.bot.plugins[i])
-				m.reply("#{modname} unloaded successfully")
-			end
+		targets = m.bot.plugins.to_a.select { |p| p.class.name.casecmp?(modname) }
+		if targets.empty?
+			m.reply("#{modname} not loaded currently")
 		else 
-			m.reply("#{modname} not found...")
+			targets.each { |p| m.bot.plugins.unregister_plugin(p) }
+			m.reply("#{modname} unloaded successfully (#{targets.size} instance(s) removed)")
 		end
 	end
 
@@ -114,24 +108,38 @@ class DynPlug
 			m.reply("#{m.user.nick}: your access level is not high enough for this command.")
 			return
 		end
-		if(File.exist?("./plugins/#{modname}.rb")) 	
-			ibot = Util::BotFamily.instance.get(Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")).bot
-			i = ibot.plugins.find_index { |x| x.class == modname }
-			if(i != nil) 
-				m.reply("#{modname} already loaded; try :reload instead")
-			else 
-				begin
-					load "./plugins/#{modname}.rb"
-				rescue Exception => error
-					m.reply "Error loading #{modname}. check privmsg for details"
-					m.user.send "Error loading #{modname}: #{error}"
-					return
-				end
-				ibot.plugins.register_plugin(Object.const_get(modname))
-				m.reply("#{modname} loaded successfully")
-			end	
-		else 
+		plugin_file = "./plugins/#{modname}.rb"
+		unless File.exist?(plugin_file)
 			m.reply("#{modname} not found...")
+			return
+		end
+
+		# Unregister any existing instances first to prevent duplicates
+		m.bot.plugins.to_a.select { |p| p.class.name.casecmp?(modname) }.each do |p|
+			m.bot.plugins.unregister_plugin(p) rescue nil
+		end
+
+		# Clear class matchers and listeners before re-evaluating
+		if Object.const_defined?(modname)
+			klass = Object.const_get(modname)
+			klass.matchers.clear if klass.respond_to?(:matchers)
+			klass.listeners.clear if klass.respond_to?(:listeners)
+		end
+
+		begin
+			load plugin_file
+		rescue Exception => error
+			m.reply "Error loading #{modname}. check privmsg for details"
+			m.user.send "Error loading #{modname}: #{error}"
+			return
+		end
+
+		klass = Object.const_get(modname) rescue nil
+		if klass
+			m.bot.plugins.register_plugin(klass)
+			m.reply("#{modname} loaded successfully")
+		else
+			m.reply("Could not resolve class constant #{modname}")
 		end
 	end
 
