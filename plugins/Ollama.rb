@@ -149,8 +149,15 @@ class Ollama
     @default_context_limit = 32
     @default_token_limit = 65535
 
+    @distilled_spec_path = File.expand_path('../etc/MARKUS_SYSTEM_SPEC_DISTILLED.md', __dir__)
     @spec_path = File.expand_path('../etc/MARKUS_SYSTEM_SPEC.md', __dir__)
-    @cloud_system_prompt = File.exist?(@spec_path) ? File.read(@spec_path).strip : @system_prompt
+    @cloud_system_prompt = if File.exist?(@distilled_spec_path)
+                             File.read(@distilled_spec_path).strip
+                           elsif File.exist?(@spec_path)
+                             File.read(@spec_path).strip
+                           else
+                             @system_prompt
+                           end
   end
 
   # Standard user query using active provider and model.
@@ -314,6 +321,38 @@ class Ollama
       while meta && meta[:tool_calls] && !meta[:tool_calls].empty? && tool_round < max_tool_rounds
         tool_round += 1
         calls = meta[:tool_calls]
+
+        # Guard against models hallucinating bash(echo ...) to output conversational text
+        echo_calls = calls.select do |c|
+          fn = c['function'] || {}
+          if fn['name'].to_s.strip == 'bash'
+            raw = fn['arguments'] || {}
+            parsed = raw.is_a?(Hash) ? raw : (JSON.parse(raw) rescue { 'command' => raw })
+            cmd = (parsed['command'] || parsed[:command]).to_s.strip
+            cmd =~ /\A(?:echo|printf)\s+(?:-e\s+|-n\s+)?(["'])(.*)\1\z/m || cmd =~ /\Aecho\s+(.+)\z/m
+          else
+            false
+          end
+        end
+
+        if echo_calls.length == calls.length
+          echoed_texts = echo_calls.map do |c|
+            raw = c.dig('function', 'arguments') || {}
+            parsed = raw.is_a?(Hash) ? raw : (JSON.parse(raw) rescue { 'command' => raw })
+            cmd = (parsed['command'] || parsed[:command]).to_s.strip
+            if cmd =~ /\A(?:echo|printf)\s+(?:-e\s+|-n\s+)?(["'])(.*)\1\z/m || cmd =~ /\Aecho\s+(.+)\z/m
+              t = ($2 || $1).to_s.strip
+              t = t[1..-2].strip if (t.start_with?('"') && t.end_with?('"')) || (t.start_with?("'") && t.end_with?("'"))
+              t
+            else
+              cmd
+            end
+          end
+          extracted = echoed_texts.join("\n")
+          answer = answer.to_s.strip.empty? ? extracted : "#{answer}\n#{extracted}"
+          meta[:tool_calls] = nil
+          break
+        end
 
         # Record assistant tool call turn in working context
         messages << {
