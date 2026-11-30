@@ -47,15 +47,13 @@ module Cinch
     end
   end
 
-  class Timer
-    alias_method :orig_initialize, :initialize
-
+  module TimerPatch
     def initialize(bot, options, &block)
       @timer_auto_handlers = []
       auto_start = options.fetch(:start_automatically, true)
       auto_stop  = options.fetch(:stop_automatically, true)
       merged_options = options.merge(start_automatically: false, stop_automatically: false)
-      orig_initialize(bot, merged_options, &block)
+      super(bot, merged_options, &block)
 
       if auto_start
         @timer_auto_handlers << bot.on(:connect, //, self) do |m, timer|
@@ -70,9 +68,8 @@ module Cinch
       end
     end
 
-    alias_method :orig_stop, :stop
     def stop
-      orig_stop
+      super
       if @bot && @bot.respond_to?(:handlers) && @timer_auto_handlers
         @timer_auto_handlers.each do |handler|
           @bot.handlers.unregister(handler) rescue nil
@@ -80,5 +77,9 @@ module Cinch
         @timer_auto_handlers.clear
       end
     end
+  end
+
+  class Timer
+    prepend TimerPatch unless ancestors.include?(TimerPatch)
   end
 end
