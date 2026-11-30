@@ -29,6 +29,9 @@ class SocialEyes
       { :match => /re%/i, :response => "RE% 5 EVR"  }
     ]
     @actions = @responses.map { |i| mak i }
+    @cooldowns = {}
+    @cooldown_seconds = 5
+    @cooldown_mutex = Mutex.new
   end
   
   def five_alive
@@ -41,69 +44,60 @@ class SocialEyes
   end
 
   def mak(spec)
-    puts "mak spec: #{spec.inspect}"
-    if spec[:match].nil? # you think this a joke boi?
-      raise "no match providedl" # you need to provide  match tho
+    raise "no match provided" if spec[:match].nil?
+    match = spec[:match]
+    action = nil
+    if spec[:method].is_a?(Symbol)
+      spec[:method] = self.method(spec[:method])
     end
-    match=spec[:match]
-    action=nil
-    if spec[:method].is_a? Symbol #asshole gave a symbol
-      spec[:method] = self.method(spec[:method]) #so let me get the right thing i guess.
-    end
-    if spec[:response] and spec[:method].nil?  #no method but a response? pretty lame.
-      action=->() { return spec[:response] }     #quickgen proc to return specific text
-    elsif spec[:method].nil? or !spec[:method].respond_to? :call #oh wait it can't be called?
+    if spec[:response] && spec[:method].nil?
+      action = ->() { spec[:response] }
+    elsif spec[:method].nil? || !spec[:method].respond_to?(:call)
       raise "the method provided was either missing, or not callable: #{spec[:method].inspect}"
-    else  # ha SIKE we got that ouchea
-      action = spec[:method]  #store that shiii
+    else
+      action = spec[:method]
     end
-    return add_act { |act| 
+    add_act do |act|
       act.match! match
       act.callback! &action
-    }
+    end
   end
 
   def add_act
     act = Opticon.new
-    raise "what the fuck are you, stupid?" if !block_given?
-    puts "add new action.."
+    raise "block required" unless block_given?
     yield act
-    puts "action state: #{act.inspect}"
-    if(act.valid?)
-      puts "action valid, pushing it INNNN"
-      return act
+    if act.valid?
+      act
     else
       raise "invalid action: #{act.inspect}"
     end
   end
-  def scan (msg)
-    if @actions.empty?
-      puts "I AM SMOKING ON THAT CRACK MY GUY\n"*100
-    end
-    puts @actions.inspect
-    return @actions.find{ |i| i.test msg }
+
+  def scan(msg)
+    @actions.find { |i| i.test(msg) }
   end
   include Cinch::Plugin
   listen_to :message
 
   def listen(m)
     msg = m.message
-    #target = ""
-    response = ""
-    #puts "canspeak: #{$can_speak.inspect}"
-    puts "scanning #{msg}..."
-    action = scan(msg) #scan msg across the actions
-    puts "action res: #{action.inspect}"
-    if(action.nil?) #no matching action
-      puts "fuck lol"
-      return #lazyinestntis Wins!
-    else
-      puts " i got that shit"
-      response = action.stdout
-      puts response.inspect
-      m.reply response
+    return if msg.nil? || msg.empty?
+
+    action = scan(msg)
+    return if action.nil?
+
+    # Cooldown protection per trigger pattern to prevent spamming
+    key = action.match.to_s
+    now = Time.now.to_f
+    @cooldown_mutex.synchronize do
+      last_time = @cooldowns[key] || 0.0
+      return if (now - last_time) < @cooldown_seconds
+      @cooldowns[key] = now
     end
 
+    response = action.stdout
+    m.reply response if response && !response.to_s.empty?
   end
 
 end
