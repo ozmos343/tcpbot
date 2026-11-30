@@ -45,6 +45,15 @@ class PluginBase
       end
     end
 
+    # Listener registration with automatic reload deduplication.
+    def listen_to(*types, **options)
+      if respond_to?(:listeners) && listeners
+        target_method = options[:method]
+        listeners.reject! { |l| types.include?(l.event) && (target_method.nil? || l.method == target_method) }
+      end
+      super
+    end
+
     # Declarative command registration.
     # Automatically registers Cinch matchers, adds entry to `@@commands` for `:help`
     # and `:commands`, and optionally gates execution by NickServ ACL level.
@@ -98,6 +107,9 @@ class PluginBase
 
       # Target method
       handler_method = method || clean_name.tr('.-', '_').to_sym
+
+      # Deduplicate matchers on reload to prevent duplicate handlers firing
+      matchers.reject! { |existing| existing.pattern == match_rxp } if respond_to?(:matchers)
 
       # If ACL level required, create an ACL-enforced wrapper
       if acl && acl.to_i > 0

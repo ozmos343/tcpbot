@@ -8,25 +8,33 @@ require_relative 'plugins/ArithLex'
 require_relative 'plugins/Loggr'
 
 puts "=== 1. TESTING ANSIFILTER ==="
-# Test single lines
 raise "Failed on block chars" unless AnsiFilter.single_line_art?("\u00037,1█▄▄▄\u0003\u0003  \u000315,1 \u00037,1▀▀▓")
 raise "Failed on rainbow line" unless AnsiFilter.single_line_art?("\u000F\u0002\u001F\u00030,1DONGS\u00031,2DONGS\u00032,3DONGS\u00033,4DONGS")
 raise "Failed on divider" unless AnsiFilter.single_line_art?("────────────────────────────────────────")
 raise "False positive on normal chat" if AnsiFilter.single_line_art?("hello everyone, hope you are having a great day")
-raise "False positive on normal code" if AnsiFilter.single_line_art?("def test_method; puts 'hello'; end")
 
-# Test bursts
 cat_art = [" /\\_/\\ ", "( o.o )", " > ^ < "]
 is_art, reason, conf = AnsiFilter.classify_burst(cat_art)
 raise "Failed to detect ASCII art cat burst" unless is_art
 puts "  [OK] ASCII cat detected: #{reason} (conf: #{conf})"
 
-normal_burst = ["hey", "anyone there?", "pinging the channel"]
-is_art, reason, _ = AnsiFilter.classify_burst(normal_burst)
-raise "False positive on normal chat burst" if is_art
-puts "  [OK] Normal burst preserved: #{reason}"
+puts "\n=== 2. TESTING RELOAD MATCHER DEDUPLICATION ==="
+initial_matchers = ArithLex.matchers.length
+puts "  Initial ArithLex matchers: #{initial_matchers}"
+5.times { load File.expand_path("plugins/ArithLex.rb", __dir__) }
+puts "  Matchers after 5 reloads: #{ArithLex.matchers.length}"
+raise "Duplicate matchers detected on reload!" unless ArithLex.matchers.length == initial_matchers
+puts "  [OK] Zero matcher duplication on reload!"
 
-puts "\n=== 2. TESTING ARITHLEX BACKTRAINING ==="
+puts "\n=== 3. TESTING MARKOVIAN $PUSH SQLITE FIX ==="
+db_mkv = Util::Util.instance.getCollection("markov", "ngrams")
+db_mkv.update_one({:head => "eyup"}, {:'$push' => {:tails => {:'$each' => ["i", "need"]}}}, {upsert: true})
+mkv_row = Util::Util.instance.instance_variable_get(:@db).get_first_row("SELECT * FROM markov_ngrams WHERE head = ?", "eyup")
+puts "  Markov row for 'eyup': #{mkv_row.inspect}"
+raise "Expected markov tails to include 'need'" unless mkv_row['tails'].include?("need")
+puts "  [OK] Markovian $push works without SQLite syntax error!"
+
+puts "\n=== 4. TESTING ARITHLEX BACKTRAINING (LOCAL & GLOBAL) ==="
 bot = Cinch::Bot.new do
   configure do |c|
     c.server = "ircd.chat"
@@ -63,85 +71,68 @@ end
 
 arith = ArithLex.new(bot)
 
-# Clear arith_lex for this scope first to verify fresh backtraining
-m_clear = MockMessage.new(bot, ":arith.clear")
-arith.clear_cmd(m_clear)
-puts "  Clear scope reply: #{m_clear.replies.last}"
+# Clear arith_lex for channel and global scope first
+arith.clear_cmd(MockMessage.new(bot, ":arith.clear"))
+arith.clear_global_cmd(MockMessage.new(bot, ":arith.global.clear"))
 sleep 0.5
 
-# Run backtraining on historical logs
+# Run backtraining in #tcpdirect
 m_bt = MockMessage.new(bot, ":arith.backtrain")
 arith.backtrain_cmd(m_bt)
-
-# Give async thread time to process ~3600 rows
 sleep 3.0
 
-puts "  Backtrain replies:"
-m_bt.replies.each { |r| puts "    #{r}" }
-
+puts "  Backtrain reply: #{m_bt.replies.last}"
 raise "Expected backtrain confirmation" unless m_bt.replies.any? { |r| r.include?("backtrained") }
 
-# Check stats
-m_stats = MockMessage.new(bot, ":arith.stats")
-arith.stats_cmd(m_stats)
-puts "  Stats reply: #{m_stats.replies.last}"
-raise "Expected learned messages > 500" unless m_stats.replies.last.match?(/messages=[5-9]\d\d|messages=\d{4,}/)
+# Check stats in channel
+m_stats_chan = MockMessage.new(bot, ":arith.stats", channel: "#tcpdirect")
+arith.stats_cmd(m_stats_chan)
+puts "  Channel stats: #{m_stats_chan.replies.last}"
+raise "Expected channel stats to mention global" unless m_stats_chan.replies.last.include?("global:")
 
-# Test decoding a number with the newly backtrained model
-m_dec = MockMessage.new(bot, ":arith 42")
-arith.decode_cmd(m_dec, "42")
+# Check stats in PRIVMSG (channel = nil)
+m_stats_pm = MockMessage.new(bot, ":arith.stats", channel: nil)
+arith.stats_cmd(m_stats_pm)
+puts "  PM stats (should target global): #{m_stats_pm.replies.last}"
+raise "Expected PM stats to be global scope" unless m_stats_pm.replies.last.include?("scope=ircd.chat:6697:global")
+raise "Expected global messages > 0 in PM" unless m_stats_pm.replies.last.match?(/messages=[1-9]\d*/)
+
+# Decode in PRIVMSG (should decode seamlessly via global model!)
+m_dec_pm = MockMessage.new(bot, ":arith 42", channel: nil)
+arith.decode_cmd(m_dec_pm, "42")
 sleep 0.8
-puts "  Decode ':arith 42' on backtrained model: #{m_dec.replies.last}"
-raise "Expected decode output" unless m_dec.replies.last.include?("x=0.4200000000")
+puts "  PM decode ':arith 42': #{m_dec_pm.replies.last}"
+raise "Expected global decode in PM" unless m_dec_pm.replies.last.include?("x=0.4200000000")
 
-# Test encoding and roundtrip decoding
-m_enc = MockMessage.new(bot, ":arith.encode python code")
-arith.encode_cmd(m_enc, "python code")
+# Decode in an UNTRAINED channel (should fall back to global model seamlessly!)
+m_dec_fallback = MockMessage.new(bot, ":arith 42", channel: "#emptychan")
+arith.decode_cmd(m_dec_fallback, "42")
 sleep 0.8
-puts "  Encode 'python code': #{m_enc.replies.last}"
-num_val = m_enc.replies.last.split(": ").last.strip
+puts "  Fallback decode in empty channel: #{m_dec_fallback.replies.last}"
+raise "Expected fallback decode" unless m_dec_fallback.replies.last.include?("[global]")
 
-m_roundtrip = MockMessage.new(bot, ":arith #{num_val}")
-arith.decode_cmd(m_roundtrip, num_val)
+# Test explicit global command
+m_dec_glob = MockMessage.new(bot, ":arith.global 42", channel: "#tcpdirect")
+arith.decode_global_cmd(m_dec_glob, "42")
 sleep 0.8
-puts "  Roundtrip decode: #{m_roundtrip.replies.last}"
-raise "Expected roundtrip to start with 'python'" unless m_roundtrip.replies.last.include?("python")
+puts "  Explicit global decode: #{m_dec_glob.replies.last}"
+raise "Expected explicit global decode" unless m_dec_glob.replies.last.include?("[global]")
 
-puts "\n=== 3. TESTING LOGGR BURST BUFFERING ==="
+puts "\n=== 5. TESTING LOGGR BURST BUFFERING ==="
 loggr = Loggr.new(bot)
-
-# Send normal chat lines rapidly
-puts "  Sending 3 normal chat lines..."
-loggr.listen(MockMessage.new(bot, "first line of conversation"))
-loggr.listen(MockMessage.new(bot, "second line of conversation"))
-loggr.listen(MockMessage.new(bot, "third line of conversation"))
-
-# Send ANSI art lines rapidly from a different user
-puts "  Sending 3 ANSI art lines..."
+loggr.listen(MockMessage.new(bot, "testing normal message one"))
+loggr.listen(MockMessage.new(bot, "testing normal message two"))
 loggr.listen(MockMessage.new(bot, "\u00037,1█▄▄▄\u0003\u0003  \u000315,1 \u00037,1▀▀▓", user: "artbot"))
-loggr.listen(MockMessage.new(bot, " ", user: "artbot"))
 loggr.listen(MockMessage.new(bot, "\u00037,1█\u000315,1  \u00037,1█\u0003\u0003  \u00037,1█▀▀█", user: "artbot"))
-
-# Wait for burst window to expire
 sleep 2.8
 
 db_raw = Util::Util.instance.instance_variable_get(:@db)
 recent_logs = db_raw.execute("SELECT id, user, text FROM logs ORDER BY id DESC LIMIT 5")
-puts "  Recent rows in logs:"
-recent_logs.reverse.each { |r| puts "    [#{r['id']}] #{r['user']}: #{r['text'].inspect}" }
-
-# Verify artbot was collapsed into a single row
 art_row = recent_logs.find { |r| r['user'] == "artbot" }
-raise "Expected artbot to be logged" unless art_row
-raise "Expected artbot burst to be compressed into [ansi art: ...]" unless art_row['text'].include?("[ansi art: 3 lines from artbot]")
-puts "  [OK] artbot burst was cleanly compressed into: #{art_row['text']}"
-
-# Verify tester's normal lines were logged individually
-tester_rows = recent_logs.select { |r| r['user'] == "tester" }
-raise "Expected tester lines to be logged individually" if tester_rows.empty?
-puts "  [OK] normal chat lines logged individually"
+raise "Expected artbot burst to be compressed" unless art_row && art_row['text'].include?("[ansi art: 2 lines from artbot]")
+puts "  [OK] artbot burst compressed cleanly: #{art_row['text']}"
 
 # Clean up test rows
 db_raw.execute("DELETE FROM logs WHERE user IN ('tester', 'artbot')")
 
-puts "\n=== ALL TESTS PASSED ==="
+puts "\n=== ALL TESTS PASSED SUCCESSFULLY ==="

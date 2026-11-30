@@ -198,12 +198,19 @@ module Util
       filter = filter.transform_keys(&:to_s)
       upsert = options[:upsert] || options['upsert']
 
+      push_op = update['$push'] || update[:'$push'] || update[:push] || update['push']
+
       # Markovian special upsert case with $push
-      if @table_name == 'markov_ngrams' && update['$push']
+      if @table_name == 'markov_ngrams' && push_op
         head = filter['head']
-        new_tails = update['$push'][:tails] || update['$push']['tails']
-        new_tails = new_tails[:$each] || new_tails['$each'] if new_tails.is_a?(Hash)
+        tails_val = push_op[:tails] || push_op['tails'] || push_op
+        if tails_val.is_a?(Hash)
+          new_tails = tails_val[:'$each'] || tails_val['$each'] || tails_val[:$each] || tails_val[:each] || tails_val['each'] || []
+        else
+          new_tails = tails_val
+        end
         new_tails = [new_tails] unless new_tails.is_a?(Array)
+        new_tails = new_tails.compact
 
         existing = @db.get_first_row("SELECT tails FROM markov_ngrams WHERE head = ?", head)
         if existing
@@ -217,7 +224,7 @@ module Util
       end
 
       # General $set updates
-      set_fields = update['$set'] || update
+      set_fields = update['$set'] || update[:'$set'] || update[:set] || update
       set_fields = set_fields.transform_keys(&:to_s)
 
       set_clauses = set_fields.keys.map { |k| "#{k} = ?" }.join(', ')
@@ -736,6 +743,11 @@ module Util
       Pathname.glob("#{plugins_dir}/*.rb").each do |plugin_path|
         base = File.basename(plugin_path, '.rb')
         begin
+          if Object.const_defined?(base)
+            old_klass = Object.const_get(base)
+            old_klass.matchers.clear if old_klass.respond_to?(:matchers)
+            old_klass.listeners.clear if old_klass.respond_to?(:listeners)
+          end
           load plugin_path
           if Object.const_defined?(base)
             new_plugins << Object.const_get(base)

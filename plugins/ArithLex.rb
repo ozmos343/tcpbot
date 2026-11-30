@@ -11,19 +11,27 @@ require_relative '../classes/AnsiFilter'
 # Turns numbers in [0.0, 1.0)—or non-negative integers like 42 treated as "0.42"—into text
 # by stepping through sub-intervals weighted by a live character-bigram/unigram lexicon.
 #
-# Listens to channel traffic, learns transition probabilities scoped by server:channel,
-# and exposes :arith <num>, :arith.encode <text>, :arith.stats, :arith.backtrain, and :arith.clear.
+# Listens to channel traffic, learns transition probabilities scoped by server:channel
+# and server:global, allowing global cross-channel decoding even in private messages.
 #
 # @author [0] Core Team
 class ArithLex < PluginBase
-  END_SYM = "<END>"
-  SMOOTH_ALPHA = 0.05
+  END_SYM = "<END>" unless const_defined?(:END_SYM)
+  SMOOTH_ALPHA = 0.05 unless const_defined?(:SMOOTH_ALPHA)
 
-  cmd "arith <num>", desc: ":arith <num> - decode a float in [0, 1) or integer like 42 ('0.42') via the live lexicon", method: :decode_cmd
+  # Standard commands (scoped to channel, with automatic global fallback)
+  cmd "arith <num>", desc: ":arith <num> - decode a float in [0, 1) or integer like 42 ('0.42') via live lexicon (channel/global)", method: :decode_cmd
   subcmd "arith", "encode <text>", desc: ":arith.encode <text> - map short text into a [0, 1) number via current intervals", method: :encode_cmd
-  subcmd "arith", "stats", desc: ":arith.stats - show lexicon size and observed message count for this scope", method: :stats_cmd
+  subcmd "arith", "stats", desc: ":arith.stats - show lexicon size and observed message count for this scope and global", method: :stats_cmd
   cmd(/arith\.backtrain(?:\s+(\d+))?$/, name: "arith.backtrain", desc: ":arith.backtrain [limit] - (Mod) train lexicon on historical channel logs with ANSI filtering", acl: 50, method: :backtrain_cmd)
   subcmd "arith", "clear", desc: ":arith.clear - (Mod) reset lexicon counts for this channel/server", acl: 50, method: :clear_cmd
+
+  # Global commands (explicitly target server-wide global lexicon)
+  cmd "arith.global <num>", desc: ":arith.global <num> - decode float/int via global lexicon", method: :decode_global_cmd
+  subcmd "arith.global", "encode <text>", desc: ":arith.global.encode <text> - map short text into number via global intervals", method: :encode_global_cmd
+  subcmd "arith.global", "stats", desc: ":arith.global.stats - show global lexicon size and transition count", method: :stats_global_cmd
+  cmd(/arith\.global\.backtrain(?:\s+(\d+))?$/, name: "arith.global.backtrain", desc: ":arith.global.backtrain [limit] - (Mod) train global lexicon across all channel logs", acl: 50, method: :backtrain_global_cmd)
+  subcmd "arith.global", "clear", desc: ":arith.global.clear - (Mod) reset global lexicon counts", acl: 50, method: :clear_global_cmd
 
   listen_to :channel, method: :on_channel_message
 
@@ -39,17 +47,19 @@ class ArithLex < PluginBase
     return if msg.start_with?("[ansi art:", "\x0314")
     return if AnsiFilter.single_line_art?(msg)
 
-    scope = lex_scope(m)
     clean = AnsiFilter.strip_irc(msg)
     tokens = normalize_tokens(clean)
     return if tokens.empty?
 
+    # Train both local channel scope and server-wide global scope
+    scopes = [lex_scope(m), global_scope(m)].uniq
+
     async(m) do
-      record_sequence(scope, tokens)
+      record_sequence(scopes, tokens)
     end
   end
 
-  def decode_cmd(m, num_str)
+  def decode_cmd(m, num_str, force_global: false)
     x = parse_unit_number(num_str)
     unless x
       m.reply("#{m.user.nick}: give a number in [0.0, 1.0) or a non-negative integer like 42")
@@ -57,20 +67,34 @@ class ArithLex < PluginBase
     end
 
     async(m) do
-      scope = lex_scope(m)
+      scope = lex_scope(m, force_global: force_global)
       model = load_model(scope)
+
+      # Seamless fallback to global model if local channel model is empty
+      if model[:vocab].length <= 1 && scope != global_scope(m)
+        g_model = load_model(global_scope(m))
+        if g_model[:vocab].length > 1
+          model = g_model
+          scope = global_scope(m)
+        end
+      end
+
       if model[:vocab].length <= 1
-        m.reply("#{m.user.nick}: lexicon is empty for #{scope} (need observed channel traffic first)")
+        m.reply("#{m.user.nick}: lexicon is empty for #{scope} (need observed channel traffic or :arith.backtrain first)")
         next
       end
 
       text = decode_from_model(model, x, max_len: 48)
-      m.reply("#{m.user.nick}: #{text.inspect} (x=#{format('%.10f', x)})")
+      scope_label = scope.end_with?(":global") ? " [global]" : ""
+      m.reply("#{m.user.nick}: #{text.inspect}#{scope_label} (x=#{format('%.10f', x)})")
     end
   end
 
-  def encode_cmd(m, text)
-    scope = lex_scope(m)
+  def decode_global_cmd(m, num_str)
+    decode_cmd(m, num_str, force_global: true)
+  end
+
+  def encode_cmd(m, text, force_global: false)
     tokens = normalize_tokens(text)
     if tokens.empty?
       m.reply("#{m.user.nick}: nothing alphanumeric/space to encode")
@@ -78,41 +102,80 @@ class ArithLex < PluginBase
     end
 
     async(m) do
+      scope = lex_scope(m, force_global: force_global)
       model = load_model(scope)
+
+      # Fallback to global if local is empty
+      if model[:vocab].length <= 1 && scope != global_scope(m)
+        g_model = load_model(global_scope(m))
+        if g_model[:vocab].length > 1
+          model = g_model
+          scope = global_scope(m)
+        end
+      end
+
       if model[:vocab].length <= 1
-        m.reply("#{m.user.nick}: lexicon is empty for #{scope} (need observed channel traffic first)")
+        m.reply("#{m.user.nick}: lexicon is empty for #{scope} (need observed channel traffic or :arith.backtrain first)")
         next
       end
 
       begin
         val = encode_with_model(model, tokens)
-        m.reply("#{m.user.nick}: #{format('%.15f', val)}")
+        scope_label = scope.end_with?(":global") ? " [global]" : ""
+        m.reply("#{m.user.nick}: #{format('%.15f', val)}#{scope_label}")
       rescue ArgumentError => e
         m.reply("#{m.user.nick}: cannot encode: #{e.message}")
       end
     end
   end
 
-  def stats_cmd(m)
-    scope = lex_scope(m)
+  def encode_global_cmd(m, text)
+    encode_cmd(m, text, force_global: true)
+  end
+
+  def stats_cmd(m, force_global: false)
+    scope = lex_scope(m, force_global: force_global)
     docs = db("arith_lex").find({ "scope" => scope }).to_a
     msg_doc = docs.find { |d| d["kind"] == "meta" }
     n_msgs = msg_doc ? msg_doc["messages"].to_i : 0
     n_edges = docs.count { |d| d["kind"] == "edge" }
-    m.reply("#{m.user.nick}: scope=#{scope} | messages=#{n_msgs} | transitions=#{n_edges}")
+
+    # If in channel and local != global, also display global stats for context
+    extra = ""
+    g_scope = global_scope(m)
+    if scope != g_scope
+      g_docs = db("arith_lex").find({ "scope" => g_scope }).to_a
+      g_msg = g_docs.find { |d| d["kind"] == "meta" }
+      g_msgs = g_msg ? g_msg["messages"].to_i : 0
+      g_edges = g_docs.count { |d| d["kind"] == "edge" }
+      extra = " | global: messages=#{g_msgs}, transitions=#{g_edges}"
+    end
+
+    m.reply("#{m.user.nick}: scope=#{scope} | messages=#{n_msgs} | transitions=#{n_edges}#{extra}")
   end
 
-  def clear_cmd(m)
-    scope = lex_scope(m)
+  def stats_global_cmd(m)
+    stats_cmd(m, force_global: true)
+  end
+
+  def clear_cmd(m, force_global: false)
+    scope = lex_scope(m, force_global: force_global)
     db("arith_lex").delete_many({ "scope" => scope })
     m.reply("#{m.user.nick}: cleared arith lexicon for #{scope}")
   end
 
-  def backtrain_cmd(m, limit_str = nil)
+  def clear_global_cmd(m)
+    clear_cmd(m, force_global: true)
+  end
+
+  def backtrain_cmd(m, limit_str = nil, force_global: false)
     limit = limit_str ? limit_str.to_i : nil
-    scope = lex_scope(m)
     server = server_id(m)
     chan = target_name(m)
+    is_pm = m.channel.nil?
+    is_global = force_global || is_pm || chan == "global"
+    scope = is_global ? global_scope(m) : lex_scope(m)
+    target_scopes = is_global ? [global_scope(m)] : [lex_scope(m), global_scope(m)].uniq
 
     m.reply("#{m.user.nick}: starting backtraining for #{scope} (filtering ANSI/ASCII noise)...")
 
@@ -123,14 +186,27 @@ class ArithLex < PluginBase
         next
       end
 
-      # Query historical logs for this server and channel
-      query = if limit && limit > 0
-        "SELECT id, user, text, time FROM logs WHERE server = ? AND channel = ? ORDER BY id DESC LIMIT ?"
+      # Query historical logs
+      query = if is_global
+        if limit && limit > 0
+          "SELECT id, user, text, time FROM logs WHERE server = ? ORDER BY id DESC LIMIT ?"
+        else
+          "SELECT id, user, text, time FROM logs WHERE server = ? ORDER BY id ASC"
+        end
       else
-        "SELECT id, user, text, time FROM logs WHERE server = ? AND channel = ? ORDER BY id ASC"
+        if limit && limit > 0
+          "SELECT id, user, text, time FROM logs WHERE server = ? AND channel = ? ORDER BY id DESC LIMIT ?"
+        else
+          "SELECT id, user, text, time FROM logs WHERE server = ? AND channel = ? ORDER BY id ASC"
+        end
       end
 
-      params = limit && limit > 0 ? [server, chan, limit] : [server, chan]
+      params = if is_global
+        limit && limit > 0 ? [server, limit] : [server]
+      else
+        limit && limit > 0 ? [server, chan, limit] : [server, chan]
+      end
+
       rows = db_raw.execute(query, params)
       rows.reverse! if limit && limit > 0
 
@@ -211,30 +287,32 @@ class ArithLex < PluginBase
         end
       end
 
-      # 4. Atomic batch upsert into SQLite
+      # 4. Atomic batch upsert into SQLite for all target scopes
       now = Time.now.to_i
       retries = 3
       begin
         db_raw.transaction do
-          meta = db_raw.get_first_row("SELECT id, messages FROM arith_lex WHERE scope = ? AND kind = 'meta'", [scope])
-          if meta
-            db_raw.execute("UPDATE arith_lex SET messages = messages + ?, updated_at = ? WHERE id = ?", [clean_sequences.length, now, meta['id']])
-          else
-            db_raw.execute("INSERT INTO arith_lex (scope, kind, messages, updated_at) VALUES (?, 'meta', ?, ?)", [scope, clean_sequences.length, now])
-          end
-
-          edge_deltas.each do |(prev_key, next_sym), delta|
-            existing = db_raw.get_first_row(
-              "SELECT id, count FROM arith_lex WHERE scope = ? AND kind = 'edge' AND prev = ? AND next = ?",
-              [scope, prev_key, next_sym]
-            )
-            if existing
-              db_raw.execute("UPDATE arith_lex SET count = count + ? WHERE id = ?", [delta, existing['id']])
+          target_scopes.each do |target_scope|
+            meta = db_raw.get_first_row("SELECT id, messages FROM arith_lex WHERE scope = ? AND kind = 'meta'", [target_scope])
+            if meta
+              db_raw.execute("UPDATE arith_lex SET messages = messages + ?, updated_at = ? WHERE id = ?", [clean_sequences.length, now, meta['id']])
             else
-              db_raw.execute(
-                "INSERT INTO arith_lex (scope, kind, prev, next, count) VALUES (?, 'edge', ?, ?, ?)",
-                [scope, prev_key, next_sym, delta]
+              db_raw.execute("INSERT INTO arith_lex (scope, kind, messages, updated_at) VALUES (?, 'meta', ?, ?)", [target_scope, clean_sequences.length, now])
+            end
+
+            edge_deltas.each do |(prev_key, next_sym), delta|
+              existing = db_raw.get_first_row(
+                "SELECT id, count FROM arith_lex WHERE scope = ? AND kind = 'edge' AND prev = ? AND next = ?",
+                [target_scope, prev_key, next_sym]
               )
+              if existing
+                db_raw.execute("UPDATE arith_lex SET count = count + ? WHERE id = ?", [delta, existing['id']])
+              else
+                db_raw.execute(
+                  "INSERT INTO arith_lex (scope, kind, prev, next, count) VALUES (?, 'edge', ?, ?, ?)",
+                  [target_scope, prev_key, next_sym, delta]
+                )
+              end
             end
           end
         end
@@ -247,8 +325,13 @@ class ArithLex < PluginBase
         raise
       end
 
-      m.reply("#{m.user.nick}: backtrained #{clean_sequences.length} clean messages for #{scope} (#{skipped_art} art dropped, #{skipped_noise} noise dropped) | transitions: #{edge_deltas.size}")
+      target_str = target_scopes.length > 1 ? "#{scope} (+global)" : scope
+      m.reply("#{m.user.nick}: backtrained #{clean_sequences.length} clean messages for #{target_str} (#{skipped_art} art dropped, #{skipped_noise} noise dropped) | transitions: #{edge_deltas.size}")
     end
+  end
+
+  def backtrain_global_cmd(m, limit_str = nil)
+    backtrain_cmd(m, limit_str, force_global: true)
   end
 
   private
@@ -274,9 +357,14 @@ class ArithLex < PluginBase
     puts "[ArithLex] Database schema init error: #{e.message}"
   end
 
-  def lex_scope(m)
+  def lex_scope(m, force_global: false)
+    return global_scope(m) if force_global || m.channel.nil?
     chan = target_name(m) || "global"
     "#{server_id(m)}:#{chan}"
+  end
+
+  def global_scope(m)
+    "#{server_id(m)}:global"
   end
 
   def normalize_tokens(str)
@@ -303,7 +391,10 @@ class ArithLex < PluginBase
     nil
   end
 
-  def record_sequence(scope, chars)
+  def record_sequence(scopes, chars)
+    target_scopes = Array(scopes).uniq
+    return if target_scopes.empty?
+
     # 1. Aggregate transitions in-memory for this message
     edge_counts = Hash.new(0)
     prev = nil
@@ -316,33 +407,34 @@ class ArithLex < PluginBase
     db_raw = Util::Util.instance.instance_variable_get(:@db)
     return unless db_raw
 
-    # 2. Persist in a single fast atomic transaction
+    # 2. Persist in a single fast atomic transaction across target scopes
+    now = Time.now.to_i
     db_raw.transaction do
-      meta = db_raw.get_first_row("SELECT id, messages FROM arith_lex WHERE scope = ? AND kind = 'meta'", [scope])
-      now = Time.now.to_i
-      if meta
-        db_raw.execute("UPDATE arith_lex SET messages = messages + 1, updated_at = ? WHERE id = ?", [now, meta['id']])
-      else
-        db_raw.execute("INSERT INTO arith_lex (scope, kind, messages, updated_at) VALUES (?, 'meta', 1, ?)", [scope, now])
-      end
-
-      edge_counts.each do |(prev_key, next_sym), delta|
-        existing = db_raw.get_first_row(
-          "SELECT id, count FROM arith_lex WHERE scope = ? AND kind = 'edge' AND prev = ? AND next = ?",
-          [scope, prev_key, next_sym]
-        )
-        if existing
-          db_raw.execute("UPDATE arith_lex SET count = count + ? WHERE id = ?", [delta, existing['id']])
+      target_scopes.each do |scope|
+        meta = db_raw.get_first_row("SELECT id, messages FROM arith_lex WHERE scope = ? AND kind = 'meta'", [scope])
+        if meta
+          db_raw.execute("UPDATE arith_lex SET messages = messages + 1, updated_at = ? WHERE id = ?", [now, meta['id']])
         else
-          db_raw.execute(
-            "INSERT INTO arith_lex (scope, kind, prev, next, count) VALUES (?, 'edge', ?, ?, ?)",
-            [scope, prev_key, next_sym, delta]
+          db_raw.execute("INSERT INTO arith_lex (scope, kind, messages, updated_at) VALUES (?, 'meta', 1, ?)", [scope, now])
+        end
+
+        edge_counts.each do |(prev_key, next_sym), delta|
+          existing = db_raw.get_first_row(
+            "SELECT id, count FROM arith_lex WHERE scope = ? AND kind = 'edge' AND prev = ? AND next = ?",
+            [scope, prev_key, next_sym]
           )
+          if existing
+            db_raw.execute("UPDATE arith_lex SET count = count + ? WHERE id = ?", [delta, existing['id']])
+          else
+            db_raw.execute(
+              "INSERT INTO arith_lex (scope, kind, prev, next, count) VALUES (?, 'edge', ?, ?, ?)",
+              [scope, prev_key, next_sym, delta]
+            )
+          end
         end
       end
     end
-  rescue SQLite3::BusyException => e
-    # Retry once on busy
+  rescue SQLite3::BusyException
     sleep 0.1
     retry
   rescue => e
