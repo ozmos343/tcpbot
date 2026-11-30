@@ -3,6 +3,7 @@
 require 'cinch'
 require_relative '../classes/Util'
 require_relative '../classes/PluginBase'
+require_relative '../classes/AnsiFilter'
 
 # ArithLex
 #
@@ -11,7 +12,7 @@ require_relative '../classes/PluginBase'
 # by stepping through sub-intervals weighted by a live character-bigram/unigram lexicon.
 #
 # Listens to channel traffic, learns transition probabilities scoped by server:channel,
-# and exposes :arith <num>, :arith.encode <text>, :arith.stats, and :arith.clear.
+# and exposes :arith <num>, :arith.encode <text>, :arith.stats, :arith.backtrain, and :arith.clear.
 #
 # @author [0] Core Team
 class ArithLex < PluginBase
@@ -21,6 +22,7 @@ class ArithLex < PluginBase
   cmd "arith <num>", desc: ":arith <num> - decode a float in [0, 1) or integer like 42 ('0.42') via the live lexicon", method: :decode_cmd
   subcmd "arith", "encode <text>", desc: ":arith.encode <text> - map short text into a [0, 1) number via current intervals", method: :encode_cmd
   subcmd "arith", "stats", desc: ":arith.stats - show lexicon size and observed message count for this scope", method: :stats_cmd
+  cmd(/arith\.backtrain(?:\s+(\d+))?$/, name: "arith.backtrain", desc: ":arith.backtrain [limit] - (Mod) train lexicon on historical channel logs with ANSI filtering", acl: 50, method: :backtrain_cmd)
   subcmd "arith", "clear", desc: ":arith.clear - (Mod) reset lexicon counts for this channel/server", acl: 50, method: :clear_cmd
 
   listen_to :channel, method: :on_channel_message
@@ -33,10 +35,13 @@ class ArithLex < PluginBase
   def on_channel_message(m)
     return if m.message.nil?
     msg = m.message.strip
-    return if msg.empty? || msg.start_with?(":")
+    return if msg.empty? || msg.start_with?(":", "!", ";")
+    return if msg.start_with?("[ansi art:", "\x0314")
+    return if AnsiFilter.single_line_art?(msg)
 
     scope = lex_scope(m)
-    tokens = normalize_tokens(msg)
+    clean = AnsiFilter.strip_irc(msg)
+    tokens = normalize_tokens(clean)
     return if tokens.empty?
 
     async(m) do
@@ -101,6 +106,149 @@ class ArithLex < PluginBase
     scope = lex_scope(m)
     db("arith_lex").delete_many({ "scope" => scope })
     m.reply("#{m.user.nick}: cleared arith lexicon for #{scope}")
+  end
+
+  def backtrain_cmd(m, limit_str = nil)
+    limit = limit_str ? limit_str.to_i : nil
+    scope = lex_scope(m)
+    server = server_id(m)
+    chan = target_name(m)
+
+    m.reply("#{m.user.nick}: starting backtraining for #{scope} (filtering ANSI/ASCII noise)...")
+
+    async(m) do
+      db_raw = Util::Util.instance.instance_variable_get(:@db)
+      unless db_raw
+        m.reply("#{m.user.nick}: database unavailable")
+        next
+      end
+
+      # Query historical logs for this server and channel
+      query = if limit && limit > 0
+        "SELECT id, user, text, time FROM logs WHERE server = ? AND channel = ? ORDER BY id DESC LIMIT ?"
+      else
+        "SELECT id, user, text, time FROM logs WHERE server = ? AND channel = ? ORDER BY id ASC"
+      end
+
+      params = limit && limit > 0 ? [server, chan, limit] : [server, chan]
+      rows = db_raw.execute(query, params)
+      rows.reverse! if limit && limit > 0
+
+      if rows.empty?
+        m.reply("#{m.user.nick}: no historical logs found for #{scope}")
+        next
+      end
+
+      # 1. Group into bursts (consecutive messages from same user within 3 seconds)
+      bursts = []
+      current_burst = []
+
+      rows.each do |row|
+        if current_burst.empty?
+          current_burst << row
+        else
+          prev = current_burst.last
+          time_diff = (row['time'] || 0) - (prev['time'] || 0)
+          if row['user'] == prev['user'] && time_diff <= 3
+            current_burst << row
+          else
+            bursts << current_burst
+            current_burst = [row]
+          end
+        end
+      end
+      bursts << current_burst unless current_burst.empty?
+
+      # 2. Filter bursts and individual messages
+      clean_sequences = []
+      skipped_art = 0
+      skipped_noise = 0
+
+      bursts.each do |burst|
+        lines = burst.map { |r| r['text'].to_s }
+        is_art, _reason, _conf = AnsiFilter.classify_burst(lines)
+
+        if is_art
+          skipped_art += burst.length
+          next
+        end
+
+        burst.each do |r|
+          txt = r['text'].to_s.strip
+          if txt.start_with?(':', '!', ';') || txt.start_with?("\x0314")
+            skipped_noise += 1
+            next
+          end
+          if txt.start_with?('[ansi art:') || AnsiFilter.single_line_art?(txt)
+            skipped_art += 1
+            next
+          end
+
+          clean = AnsiFilter.strip_irc(txt)
+          tokens = normalize_tokens(clean)
+          if tokens.empty?
+            skipped_noise += 1
+            next
+          end
+
+          clean_sequences << tokens
+        end
+      end
+
+      if clean_sequences.empty?
+        m.reply("#{m.user.nick}: no clean messages retained after filtering (#{skipped_art} art dropped, #{skipped_noise} noise dropped)")
+        next
+      end
+
+      # 3. Aggregate all transitions in-memory across the batch
+      edge_deltas = Hash.new(0)
+      clean_sequences.each do |chars|
+        prev = nil
+        (chars + [END_SYM]).each do |sym|
+          key = prev || "<START>"
+          edge_deltas[[key, sym]] += 1
+          prev = sym == END_SYM ? nil : sym
+        end
+      end
+
+      # 4. Atomic batch upsert into SQLite
+      now = Time.now.to_i
+      retries = 3
+      begin
+        db_raw.transaction do
+          meta = db_raw.get_first_row("SELECT id, messages FROM arith_lex WHERE scope = ? AND kind = 'meta'", [scope])
+          if meta
+            db_raw.execute("UPDATE arith_lex SET messages = messages + ?, updated_at = ? WHERE id = ?", [clean_sequences.length, now, meta['id']])
+          else
+            db_raw.execute("INSERT INTO arith_lex (scope, kind, messages, updated_at) VALUES (?, 'meta', ?, ?)", [scope, clean_sequences.length, now])
+          end
+
+          edge_deltas.each do |(prev_key, next_sym), delta|
+            existing = db_raw.get_first_row(
+              "SELECT id, count FROM arith_lex WHERE scope = ? AND kind = 'edge' AND prev = ? AND next = ?",
+              [scope, prev_key, next_sym]
+            )
+            if existing
+              db_raw.execute("UPDATE arith_lex SET count = count + ? WHERE id = ?", [delta, existing['id']])
+            else
+              db_raw.execute(
+                "INSERT INTO arith_lex (scope, kind, prev, next, count) VALUES (?, 'edge', ?, ?, ?)",
+                [scope, prev_key, next_sym, delta]
+              )
+            end
+          end
+        end
+      rescue SQLite3::BusyException
+        retries -= 1
+        if retries > 0
+          sleep 0.2
+          retry
+        end
+        raise
+      end
+
+      m.reply("#{m.user.nick}: backtrained #{clean_sequences.length} clean messages for #{scope} (#{skipped_art} art dropped, #{skipped_noise} noise dropped) | transitions: #{edge_deltas.size}")
+    end
   end
 
   private

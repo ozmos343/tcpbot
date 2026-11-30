@@ -296,7 +296,9 @@ module Util
       @db_path = File.expand_path("../etc/extendobot.sqlite3", __dir__)
       @collections = {}
       @db = SQLite3::Database.new(@db_path, results_as_hash: true)
-      @db.busy_timeout = 5000
+      @db.busy_timeout = 10000
+      @db.execute("PRAGMA journal_mode = WAL") rescue nil
+      @db.execute("PRAGMA synchronous = NORMAL") rescue nil
       init_schema
       rebuildExcuses
       rebuildSuccess
