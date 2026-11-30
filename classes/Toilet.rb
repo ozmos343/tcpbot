@@ -6,7 +6,8 @@ module Util
     METAL_COLORS   = %w[14 15 11 10 12 11 15 14].freeze # dark-gray, light-gray, cyan, teal, blue, cyan...
 
     class Font
-      attr_reader :name, :hardblank, :height, :baseline, :max_length, :comment_lines, :chars
+      attr_reader :name, :hardblank, :height, :baseline, :max_length,
+                  :old_layout, :comment_lines, :print_direction, :full_layout, :chars
 
       def initialize(file_path)
         @file_path = file_path
@@ -19,7 +20,7 @@ module Util
         raw = File.binread(@file_path)
         lines = raw.encode('UTF-8', 'binary', invalid: :replace, undef: :replace, replace: '').lines
         header = lines[0]
-        unless header =~ /^[tf]lf2a(.)\s+(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\d+)/
+        unless header =~ /^[tf]lf2a(.)\s+(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\d+)(?:\s+(-?\d+)\s+(-?\d+))?/
           raise "Invalid FIGlet/TOIlet font header in #{@file_path}"
         end
 
@@ -27,9 +28,16 @@ module Util
         @height = $2.to_i
         @baseline = $3.to_i
         @max_length = $4.to_i
+        @old_layout = $5.to_i
         @comment_lines = $6.to_i
+        @print_direction = $7 ? $7.to_i : 0
+        @full_layout = $8 ? $8.to_i : nil
 
         idx = 1 + @comment_lines
+
+        # In FIGlet spec, the endmark is declared by the last character of the first line of char 32 (space)
+        first_line = lines[idx].to_s.chomp("\r\n").chomp("\n")
+        endmark = first_line[-1] || '@'
 
         # Standard ASCII characters 32 (space) through 126 (~)
         (32..126).each do |cp|
@@ -37,8 +45,14 @@ module Util
           char_matrix = []
           @height.times do |h|
             line = lines[idx + h].chomp("\r\n").chomp("\n")
-            marker = line[-1]
-            clean_line = marker ? line.gsub(/#{Regexp.escape(marker)}+$/, '') : line
+            # Strip 1 endmark (or 2 if last line of character ends with double endmark)
+            clean_line = if h == @height - 1 && line.end_with?("#{endmark}#{endmark}")
+              line[0...-2]
+            elsif line.end_with?(endmark)
+              line[0...-1]
+            else
+              line
+            end
             char_matrix << clean_line
           end
           @chars[cp] = char_matrix
@@ -57,13 +71,36 @@ module Util
             char_matrix = []
             @height.times do |h|
               line = lines[idx + h].chomp("\r\n").chomp("\n")
-              marker = line[-1]
-              clean_line = marker ? line.gsub(/#{Regexp.escape(marker)}+$/, '') : line
+              clean_line = if h == @height - 1 && line.end_with?("#{endmark}#{endmark}")
+                line[0...-2]
+              elsif line.end_with?(endmark)
+                line[0...-1]
+              else
+                line
+              end
               char_matrix << clean_line
             end
             @chars[cp] = char_matrix if cp > 0
             idx += @height
           end
+        end
+      end
+
+      # Computes the effective smush & kerning mode bitmask
+      def smush_mode
+        if @full_layout
+          return @full_layout
+        end
+
+        if @old_layout == 0
+          64 # Kerning / fitting only
+        elsif @old_layout == -1
+          0  # Full width (no fitting, no smushing)
+        elsif @old_layout > 0
+          # Old layout bitmask: rules 1..6 (1, 2, 4, 8, 16, 32) + horizontal fitting (64)
+          @old_layout | 64
+        else
+          64 # Default to kerning
         end
       end
 
@@ -98,7 +135,6 @@ module Util
         [".tlf", ".flf"].each do |ext|
           path = File.join(d, "#{clean}#{ext}")
           return path if File.exist?(path)
-          # Case-insensitive search
           match = Dir.glob("#{d}/*#{ext}").find { |f| File.basename(f, ext).casecmp(clean).zero? }
           return match if match
         end
@@ -129,21 +165,26 @@ module Util
       font
     end
 
-    # Renders text with optional TOIlet filters and color formatting
+    # Renders text with spec-compliant FIGlet/TOIlet kerning, smushing, and IRC formatting
     def render(text, font_name: 'standard', filters: [], format: :irc)
       font = get_font(font_name)
       filters = Array(filters).map(&:to_s).map(&:downcase)
 
-      # 1. Base character composition
-      rows = Array.new(font.height) { "" }
-      text.to_s.each_char do |ch|
-        matrix = font.get_char(ch)
-        font.height.times do |h|
-          rows[h] << (matrix[h] || "")
-        end
+      chars_to_render = text.to_s.chars
+      return [] if chars_to_render.empty?
+
+      # 1. Spec-compliant FIGlet kerning & smushing composition
+      mode = font.smush_mode
+
+      # Start with first character's matrix
+      rows = font.get_char(chars_to_render.first).map(&:dup)
+
+      chars_to_render[1..-1].each do |ch|
+        next_matrix = font.get_char(ch)
+        rows = append_char(rows, next_matrix, font, mode)
       end
 
-      # Replace hardblank with spaces
+      # Replace hardblanks with space AFTER kerning and smushing is complete
       rows = rows.map { |r| r.gsub(font.hardblank, ' ') }
 
       # 2. Filter: crop (strip empty top/bottom rows)
@@ -192,13 +233,163 @@ module Util
 
     private
 
+    # FIGlet smushing rules
+    def smushem(ch1, ch2, hardblank, sm_mode)
+      return ch2 if ch1.nil? || ch1 == ' '
+      return ch1 if ch2.nil? || ch2 == ' '
+
+      # Disallow smushing if either character is hardblank unless rule 6 (hardblank smushing: bit 32)
+      if ch1 == hardblank || ch2 == hardblank
+        if (sm_mode & 32) != 0 && ch1 == hardblank && ch2 == hardblank
+          return hardblank
+        end
+        return nil
+      end
+
+      # Rule 1: EQUAL CHARACTERS (bit 1)
+      if (sm_mode & 1) != 0 && ch1 == ch2
+        return ch1
+      end
+
+      # Rule 2: UNDERSCORE (bit 2)
+      if (sm_mode & 2) != 0
+        underscores = "|/\\[]{}()<>"
+        return ch2 if ch1 == '_' && underscores.include?(ch2)
+        return ch1 if ch2 == '_' && underscores.include?(ch1)
+      end
+
+      # Rule 3: HIERARCHY (bit 4)
+      # Hierarchy classes: | > /\ > [] > {} > () > <>
+      if (sm_mode & 4) != 0
+        h_classes = {
+          '|' => 1,
+          '/' => 2, '\\' => 2,
+          '[' => 3, ']' => 3,
+          '{' => 4, '}' => 4,
+          '(' => 5, ')' => 5,
+          '<' => 6, '>' => 6
+        }
+        c1_class = h_classes[ch1]
+        c2_class = h_classes[ch2]
+        if c1_class && c2_class && c1_class != c2_class
+          return c1_class > c2_class ? ch1 : ch2
+        end
+      end
+
+      # Rule 4: OPPOSITE BRACKET (bit 8)
+      # [] -> |, {} -> |, () -> |
+      if (sm_mode & 8) != 0
+        pairs = [ ['[', ']'], ['{', '}'], ['(', ')'] ]
+        pairs.each do |p1, p2|
+          return '|' if (ch1 == p1 && ch2 == p2) || (ch1 == p2 && ch2 == p1)
+        end
+      end
+
+      # Rule 5: BIG X (bit 16)
+      # / and \ -> |, \ and / -> Y, > and < -> X
+      if (sm_mode & 16) != 0
+        return '|' if ch1 == '/' && ch2 == '\\'
+        return 'Y' if ch1 == '\\' && ch2 == '/'
+        return 'X' if ch1 == '>' && ch2 == '<'
+      end
+
+      # Universal horizontal smushing (bit 128 / 256)
+      if (sm_mode & 128) != 0 || (sm_mode & 256) != 0
+        return ch2
+      end
+
+      nil
+    end
+
+    # Determines the maximum allowable leftward shift between two character matrices
+    def smush_amount(cur_rows, next_rows, font, sm_mode)
+      # If neither fitting (64) nor smushing is enabled, full-width: 0 shift
+      return 0 if (sm_mode & (64 | 1 | 2 | 4 | 8 | 16 | 32 | 128 | 256)) == 0
+
+      max_shift = nil
+
+      font.height.times do |h|
+        c = cur_rows[h] || ""
+        n = next_rows[h] || ""
+
+        # Find trailing spaces on current row
+        c_match = c.match(/( +)$/)
+        t_spaces = c_match ? c_match[1].length : 0
+        r_char = c.length > t_spaces ? c[c.length - t_spaces - 1] : nil
+
+        # Find leading spaces on next row
+        n_match = n.match(/^( +)/)
+        l_spaces = n_match ? n_match[1].length : 0
+        l_char = n.length > l_spaces ? n[l_spaces] : nil
+
+        # If one row is completely empty, it can shift freely
+        if r_char.nil? || l_char.nil?
+          line_shift = c.length + n.length
+        else
+          line_shift = t_spaces + l_spaces
+          # Check if sub-characters can smush by 1 extra column
+          if (sm_mode & (1 | 2 | 4 | 8 | 16 | 32 | 128 | 256)) != 0
+            smushed = smushem(r_char, l_char, font.hardblank, sm_mode)
+            line_shift += 1 if smushed
+          end
+        end
+
+        max_shift = line_shift if max_shift.nil? || line_shift < max_shift
+      end
+
+      max_shift = 0 if max_shift.nil? || max_shift < 0
+      max_shift
+    end
+
+    # Appends next_rows to cur_rows with kerning/smushing shift
+    def append_char(cur_rows, next_rows, font, sm_mode)
+      shift = smush_amount(cur_rows, next_rows, font, sm_mode)
+
+      merged = []
+      font.height.times do |h|
+        c = (cur_rows[h] || "").dup
+        n = (next_rows[h] || "").dup
+
+        if shift == 0
+          merged << (c + n)
+          next
+        end
+
+        overlap_start = c.length - shift
+        if overlap_start < 0
+          c = (" " * (-overlap_start)) + c
+          overlap_start = 0
+        end
+
+        row_out = c[0...overlap_start]
+        overlap_len = c.length - overlap_start
+
+        overlap_len.times do |i|
+          c_ch = c[overlap_start + i] || ' '
+          n_ch = n[i] || ' '
+          if c_ch == ' '
+            row_out << n_ch
+          elsif n_ch == ' '
+            row_out << c_ch
+          else
+            sm = smushem(c_ch, n_ch, font.hardblank, sm_mode)
+            row_out << (sm || n_ch)
+          end
+        end
+
+        row_out << (n[overlap_len..-1] || "")
+        merged << row_out
+      end
+      merged
+    end
+
     def apply_irc_palette(rows, palette)
       max_w = rows.map(&:length).max || 0
       return rows if max_w == 0
 
-      # Column-based color rotation
+      # Column-based color rotation matching TOIlet/libcaca 2D coordinates
       rows.map do |row|
-        out = ""
+        out = +""
         current_col = -1
         row.each_char.with_index do |ch, x|
           if ch == ' ' || ch == "\t"
