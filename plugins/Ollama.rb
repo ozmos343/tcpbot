@@ -242,6 +242,14 @@ class Ollama
         sum_count = session[:summarized_count] || 0
       end
 
+      # Check available tools for function calling
+      tools_active = ToolManager.instance.tools_enabled?(server, target, sess_name)
+      active_tools = tools_active ? ToolManager.instance.active_tool_definitions(server, target) : nil
+
+      if tools_active && !system_text.include?("TOOL USAGE RULES")
+        system_text = "#{system_text}\n\n[TOOL USAGE RULES]\n- You communicate directly in IRC chat. Always respond to greetings and general conversation directly with normal text.\n- NEVER call the `bash` tool to `echo` or `printf` a message to the user.\n- ONLY use tools when external computation, sandbox execution, file manipulation, or web fetching are strictly necessary."
+      end
+
       # Construct multi-turn messages array with summary and user attribution
       messages = [ { role: "system", content: system_text } ]
       if active_summary && !active_summary.empty?
@@ -252,10 +260,6 @@ class Ollama
       end
       messages += history_messages
       messages << { role: "user", content: user_turn }
-
-      # Check available tools for function calling
-      tools_active = ToolManager.instance.tools_enabled?(server, target, sess_name)
-      active_tools = tools_active ? ToolManager.instance.active_tool_definitions(server, target) : nil
 
       # Execute inference through CloudInference dispatcher (records tokens to TokenLedger)
       success, answer, meta = CloudInference.instance.chat(
@@ -318,9 +322,19 @@ class Ollama
       # Multi-turn tool execution loop if model requested tool calls
       max_tool_rounds = 5
       tool_round = 0
+      executed_calls_history = []
+      last_tool_output = nil
       while meta && meta[:tool_calls] && !meta[:tool_calls].empty? && tool_round < max_tool_rounds
         tool_round += 1
         calls = meta[:tool_calls]
+
+        # Guard against repeating identical tool call sets in consecutive rounds
+        call_signatures = calls.map { |c| [c.dig('function', 'name'), c.dig('function', 'arguments')] }
+        if executed_calls_history.include?(call_signatures)
+          puts "[AI] Detected repeated tool calls in round #{tool_round}, breaking tool loop."
+          break
+        end
+        executed_calls_history << call_signatures
 
         # Guard against models hallucinating bash(echo ...) to output conversational text
         echo_calls = calls.select do |c|
@@ -385,6 +399,7 @@ class Ollama
             fn_args,
             { server: server, channel: target_display, user: m.user.nick, session: sess_name }
           )
+          last_tool_output = tool_res.to_s
 
           call_id = call['id'] || "call_#{tool_round}_#{rand(1000..9999)}"
           messages << {
@@ -407,6 +422,12 @@ class Ollama
         )
 
         break unless success
+      end
+
+      # If tools were executed but model returned empty answer, provide tool result as answer
+      if (answer.nil? || answer.strip.empty?) && last_tool_output && !last_tool_output.strip.empty?
+        answer = last_tool_output.strip
+        success = true
       end
 
       if !success || answer.nil? || answer.strip.empty?
