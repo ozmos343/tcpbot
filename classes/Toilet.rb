@@ -106,8 +106,14 @@ module Util
       nil
     end
 
+    def random_font_name
+      fonts = available_fonts
+      fonts.empty? ? 'standard' : fonts.sample
+    end
+
     def get_font(font_name = 'standard')
       font_name = 'standard' if font_name.nil? || font_name.strip.empty?
+      font_name = random_font_name if font_name.to_s.downcase == 'random' || font_name.to_s.downcase == 'rnd'
       cached = @font_cache[font_name.downcase]
       return cached if cached
 

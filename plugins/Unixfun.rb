@@ -18,16 +18,18 @@ class Unixfun
   include Util::PasteMaker
   set :prefix, /^:/
 
-  @clist = %w{unix unix.fortune unix.cowsay unix.figlet unix.toilet unix.toilet.fonts unix.toilet.throttle}
+  @clist = %w{unix unix.fortune unix.cowsay unix.figlet unix.toilet unix.toilet.fonts unix.toilet.random unix.toilet.throttle}
   @@commands["unix"] = ":unix - display a random *nix fortune"
   @@commands["unix.fortune"] = ":unix.fortune - *nix fortunes"
   @@commands["unix.cowsay"] = ":unix.cowsay <string> - cowsay with speech bubble"
   @@commands["unix.figlet"] = ":unix.figlet <string> - render banner with FIGlet/TOIlet"
-  @@commands["unix.toilet"] = ":unix.toilet [-f font] [--rainbow|--metal] [-F border] <text> - render TOIlet banner with IRC colours"
-  @@commands["unix.toilet.fonts"] = ":unix.toilet.fonts [filter] - list available TOIlet/FIGlet fonts (or search with filter)"
+  @@commands["unix.toilet"] = ":unix.toilet [-f font|-r] [--rainbow|--metal] [-F border] <text> - render TOIlet banner with IRC colours (use -r for random font)"
+  @@commands["unix.toilet.fonts"] = ":unix.toilet.fonts [filter] - list 15 random fonts (or search with filter)"
+  @@commands["unix.toilet.random"] = ":unix.toilet.random [--rainbow|--metal] <text> - render TOIlet banner using a random font"
   @@commands["unix.toilet.throttle"] = ":unix.toilet.throttle [<param> <val>] - view or configure flood throttling for TOIlet banners"
-  @@commands["toilet"] = ":toilet [-f font] [--rainbow|--metal] <text> - render TOIlet banner with IRC colours"
-  @@commands["toilet.fonts"] = ":toilet.fonts [filter] - list available TOIlet/FIGlet fonts"
+  @@commands["toilet"] = ":toilet [-f font|-r] [--rainbow|--metal] <text> - render TOIlet banner with IRC colours (use -r for random font)"
+  @@commands["toilet.fonts"] = ":toilet.fonts [filter] - list 15 random fonts (or search with filter)"
+  @@commands["toilet.random"] = ":toilet.random [--rainbow|--metal] <text> - render TOIlet banner using a random font"
   @@commands["toilet.throttle"] = ":toilet.throttle [<param> <val>] - view or configure flood throttling for TOIlet banners"
   @@commands["figlet"] = ":figlet <string> - invoke figlet banner with IRC formatting"
   @@commands["cowsay"] = ":cowsay <string> - invoke cowsay with string"
@@ -39,6 +41,7 @@ class Unixfun
   match /unix\.cowsay (.+)/, method: :cowsay
   match /unix\.figlet (.+)/, method: :figlet
   match /unix\.toilet\.fonts(?:\s+(.+))?$/, method: :toilet_fonts
+  match /unix\.toilet\.random(?:\s+(.+))?$/, method: :toilet_random
   match /unix\.toilet\.throttle(?:\s+(.+))?$/, method: :toilet_throttle
   match /unix\.toilet(?:\s+(.+))?$/, method: :toilet
 
@@ -47,6 +50,7 @@ class Unixfun
   match /cowsay (.+)/, method: :cowsay
   match /figlet (.+)/, method: :figlet
   match /toilet\.fonts(?:\s+(.+))?$/, method: :toilet_fonts
+  match /toilet\.random(?:\s+(.+))?$/, method: :toilet_random
   match /toilet\.throttle(?:\s+(.+))?$/, method: :toilet_throttle
   match /toilet(?:\s+(.+))?$/, method: :toilet
 
@@ -110,25 +114,35 @@ class Unixfun
         end
       end
     else
-      selection = fonts.take(15).join(", ")
-      m.reply "#{m.user.nick}: #{fonts.length} fonts available! First 15: #{selection}"
+      sample = fonts.sample(15).sort
+      selection = sample.join(", ")
+      m.reply "#{m.user.nick}: #{fonts.length} fonts available! 15 random picks: #{selection}"
       title = "TOIlet/FIGlet Fonts (#{fonts.length} available)"
       link = paste(fonts.join("\n"), title)
       if link
         m.reply "#{m.user.nick}: for the rest, pls refer to: #{link}"
       end
-      m.reply "Usage: :toilet -f <font> [--rainbow|--metal] [-F border] <text> (or :toilet.fonts <search> to filter)"
+      m.reply "Usage: :toilet [-f font|-r] [--rainbow|--metal] [-F border] <text> (or :toilet.fonts <search> to filter)"
     end
+  end
+
+  def toilet_random(m, args)
+    if args.nil? || args.strip.empty?
+      m.reply "#{m.user.nick}: usage: :toilet.random [--rainbow|--metal] [-F border] <text>"
+      return
+    end
+    toilet(m, "-r #{args}")
   end
 
   def toilet(m, args)
     if args.nil? || args.strip.empty?
-      m.reply "#{m.user.nick}: usage: :toilet [-f font] [--rainbow|--metal] [-F border] <text> (or :toilet.fonts to list fonts)"
+      m.reply "#{m.user.nick}: usage: :toilet [-f font|-r] [--rainbow|--metal] [-F border] <text> (or :toilet.fonts to list fonts)"
       return
     end
 
     tokens = Shellwords.split(args) rescue args.split
     font = nil
+    random_font = false
     filters = []
     text_parts = []
 
@@ -139,6 +153,8 @@ class Unixfun
       when "-f", "--font"
         idx += 1
         font = tokens[idx]
+      when "-r", "--random", "-rnd"
+        random_font = true
       when "-F", "--filter"
         idx += 1
         filters << tokens[idx] if tokens[idx]
@@ -166,15 +182,36 @@ class Unixfun
       return
     end
 
+    is_random = false
+    if random_font || font.to_s.casecmp("random").zero? || font.to_s.casecmp("rnd").zero?
+      avail = @toilet.available_fonts
+      font = avail.empty? ? 'standard' : avail.sample
+      is_random = true
+    end
+
     # Default to rainbow filter if neither font nor filters were specified
     filters << "rainbow" if filters.empty? && font.nil?
+
+    header = is_random ? "[font: #{font}]" : nil
 
     # Try pure Ruby TOIlet engine first (portable, packaged fonts)
     begin
       lines = @toilet.render(text, font_name: font || 'standard', filters: filters, format: :irc)
-      send_throttled_lines(m, lines, 'toilet')
+      send_throttled_lines(m, lines, 'toilet', header: header)
       return
     rescue => err
+      # If a random font failed to render, try another random font
+      if is_random
+        fallback_font = (@toilet.available_fonts - [font]).sample || 'standard'
+        header = "[font: #{fallback_font}]"
+        begin
+          lines = @toilet.render(text, font_name: fallback_font, filters: filters, format: :irc)
+          send_throttled_lines(m, lines, 'toilet', header: header)
+          return
+        rescue => _
+        end
+      end
+
       # Fallback to system binary if available
       cmd_parts = ["toilet", "--irc"]
       filters.each { |f| cmd_parts << "-F" << f }
@@ -185,7 +222,7 @@ class Unixfun
       res = Util::Sandbox.exec_command(escaped_cmd, timeout_sec: 4.0, max_lines: 100)
       if res[:success]
         output_lines = res[:output].split(/\r?\n/).reject { |l| l.strip.empty? }
-        send_throttled_lines(m, output_lines, 'toilet')
+        send_throttled_lines(m, output_lines, 'toilet', header: header)
       else
         m.reply "#{m.user.nick}: [TOIlet Error] #{err.message}"
       end
