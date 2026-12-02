@@ -200,8 +200,7 @@ class PluginBase
   def check_acl!(m, required_level = 0, silent: false)
     return true if required_level <= 0
 
-    self.class.class_variable_set(:@@levelRequired, required_level)
-    passed = aclcheck(m)
+    passed = aclcheck(m, required_level)
     unless passed
       m.reply("#{m.user.nick}: access denied (level #{required_level}+ required)") unless silent
     end

@@ -30,11 +30,12 @@ module Hooks
     include Cinch::Plugin
     @@levelRequired = 0
 
-    def aclcheck(m)
+    def aclcheck(m, required_level = nil)
       return false unless m.user
 
       nick = m.user.nick
-      name = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+      host_port = "#{m.bot.config.server}:#{m.bot.config.port}"
+      name = Util::Util.instance.hton(host_port)
       users = Util::Util.instance.getCollection("acl", "users")
 
       # 1. Check if user is authenticated with NickServ
@@ -57,20 +58,44 @@ module Hooks
       unless is_identified
         puts "[ACLHook] REJECTED: User '#{nick}' is NOT identified with NickServ (spoofing prevented)."
         Thread.current[:aclpass] = false
-        Thread.current[:result] = { :level => 0, :unauthed => true }
+        Thread.current[:result] = { 'level' => 0, :level => 0, :unauthed => true }
         return false
       end
 
-      # 2. Match ACL on either authenticated account name or nick
-      res = nil
-      res = users.find({ 'user' => auth_account, 'server' => name }).first if auth_account
-      res ||= users.find({ 'user' => nick, 'server' => name }).first
+      # 2. Match ACL on either authenticated account name or nick across canonical server keys
+      server_candidates = [name, host_port, m.bot.config.server.to_s].uniq.reject(&:empty?)
+      begin
+        db = Util::Util.instance.instance_variable_get(:@db)
+        srv_row = db.get_first_row("SELECT name FROM servers WHERE host = ? LIMIT 1", [m.bot.config.server.to_s])
+        server_candidates << srv_row['name'] if srv_row && srv_row['name'] && !server_candidates.include?(srv_row['name'])
+      rescue => _e
+        nil
+      end
+
+      user_candidates = [auth_account, nick].compact.flat_map { |u| [u, u.downcase] }.uniq.reject(&:empty?)
+
+      matched_rows = []
+      server_candidates.each do |srv|
+        user_candidates.each do |u|
+          row = users.find({ 'user' => u, 'server' => srv }).first
+          matched_rows << row if row
+        end
+      end
+
+      res = matched_rows.max_by { |r| (r['level'] || r[:level] || 0).to_i }
 
       Thread.current[:result] = res
-      res = { :level => 0 } if res.nil?
+      res = { 'level' => 0, :level => 0 } if res.nil?
 
-      user_level = res[:level] ? res[:level].to_i : 0
-      req_level = @@levelRequired ? @@levelRequired.to_i : 0
+      raw_level = res['level'] || res[:level]
+      user_level = raw_level ? raw_level.to_i : 0
+      req_level = if !required_level.nil?
+                    required_level.to_i
+                  elsif defined?(@@levelRequired) && @@levelRequired
+                    @@levelRequired.to_i
+                  else
+                    0
+                  end
 
       if user_level >= req_level
         puts "[ACLHook] APPROVED: '#{nick}' (account: '#{auth_account}') has level #{user_level} >= #{req_level}."
