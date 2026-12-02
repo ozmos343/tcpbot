@@ -16,9 +16,9 @@ class Throttle
   set :prefix, /^:/
 
   @clist = %w{throttle throttle.get throttle.set throttle.toggle throttle.reset}
-  @@commands["throttle"] = ":throttle [<target>] - show flood throttle settings for <target> (or all targets)"
+  @@commands["throttle"] = ":throttle [<target>] - show flood throttle settings for <target> (targets: default, art, toilet, cowsay, fortune)"
   @@commands["throttle.get"] = ":throttle.get [<target>] - show flood throttle settings for <target>"
-  @@commands["throttle.set"] = ":throttle.set <target> <param> <val> - (ACL >= 50) configure throttling parameter"
+  @@commands["throttle.set"] = ":throttle.set <target> <param> <val> - (ACL >= 50) set param (enabled|group_size|line_delay|group_delay) for <target>"
   @@commands["throttle.toggle"] = ":throttle.toggle <target> - (ACL >= 50) quickly toggle throttling on/off for <target>"
   @@commands["throttle.reset"] = ":throttle.reset <target> - (ACL >= 50) reset <target> throttling to default values"
 

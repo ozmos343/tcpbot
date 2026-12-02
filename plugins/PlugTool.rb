@@ -15,6 +15,8 @@ class PlugTool
   @clist = %w{plug plug.list plug.commands}
   @@commands["plug"] = ":plug - produce list of plugins available"
   @@commands["plug.list"] = ":plug.list [.enabled|.disabled] - list plugins (optional filter)"
+  @@commands["plug.list.enabled"] = ":plug.list .enabled - list currently loaded and enabled plugins"
+  @@commands["plug.list.disabled"] = ":plug.list .disabled - list currently disabled plugins"
   @@commands["plug.commands"] = ":plug.commands [<cmd>|<plugin>] - produce subcommands for <cmd> or commands for <plugin>"
   @@commands["plugs"] = ":plugs - produce list of plugins available"
   @@commands["commands"] = ":commands [<cmd>|<plugin>] - produce top-level commands, subcommands for <cmd>, or commands for <plugin>"
@@ -30,7 +32,7 @@ class PlugTool
   match /plugs(?:\s+(.+))?$/, method: :interstitial
 
   # Literal :command handler: deliberately fail with an excuse
-  match /^command(?:\s+.*)?$/, method: :literal_command
+  match /command(?:\s+.*)?$/, method: :literal_command
 
   KNOWN_ALIASES = %w{
     join part stay github
@@ -47,7 +49,7 @@ class PlugTool
   # @param m [Cinch::Message] The incoming IRC message
   # @return [void]
   def literal_command(m)
-    exc = Util::Util.instance.getExcuse
+    exc = Util::Util.instance.getExcuse(m)
     m.reply "#{m.user.nick}: #{exc}"
   end
 

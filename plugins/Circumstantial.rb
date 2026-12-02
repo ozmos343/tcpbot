@@ -10,10 +10,10 @@ class Circumstantial
 	include Cinch::Plugin
 	include Util::PluginHelper
 	@clist = %w{excuse excuse.add success success.add bot.github}
-	@@commands["excuse"] = ":excuse - get a random excuse"
-	@@commands["excuse.add"] = ":excuse.add <excuse> - add an excuse. procrastinate more, bot!"
-	@@commands["success"] = ":success - get a random success message"
-	@@commands["success.add"] = ":success.add <msg> - add a success message. be a community!"
+	@@commands["excuse"] = ":excuse - get a random excuse (expands dynamic variables like {nick}, {someone}, {channel}, {err}, {pct})"
+	@@commands["excuse.add"] = ":excuse.add <excuse> - add an excuse. vars: {nick}/{user}, {someone}/{randuser}, {channel}, {bot}, {server}, {time}, {date}, {day}, {rand}, {pct}, {hex}, {err}, {cmd}"
+	@@commands["success"] = ":success - get a random success message (expands dynamic variables)"
+	@@commands["success.add"] = ":success.add <msg> - add a success message. vars: {nick}/{user}, {someone}/{randuser}, {channel}, {bot}, {server}, {time}, {date}, {day}, {rand}, {pct}, {hex}, {err}, {cmd}"
 	@@commands["bot.github"] = ":bot.github - get github url for [0]"
 	@@commands["add-excuse"] = ":add-excuse <excuse> - procrastinate more, bot!"
 	@@commands["add-success"] = ":add-success <msg> - add a success message. be a community!"
@@ -45,7 +45,7 @@ class Circumstantial
 	# @param m [Cinch::Message] The incoming IRC message
 	# @return [void]
 	def excuse (m)
-                e = Util::Util.instance.getExcuse()
+                e = Util::Util.instance.getExcuse(m)
 		m.reply("#{m.user.nick}: #{e}")
 	end
 
@@ -54,7 +54,7 @@ class Circumstantial
 	# @param m [Cinch::Message] The incoming IRC message
 	# @return [void]
 	def success (m)
-                e = Util::Util.instance.getSuccess()
+                e = Util::Util.instance.getSuccess(m)
 		m.reply("#{m.user.nick}: #{e}")
 	end
 

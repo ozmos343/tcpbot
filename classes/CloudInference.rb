@@ -111,8 +111,160 @@ class CloudInference
     []
   end
 
-  def ready?(_provider = 'harness')
-    !health.nil?
+  def ready?(provider = 'harness')
+    h = cached_health
+    return false if h.nil?
+
+    prov = normalize_provider(provider)
+    return true if prov.nil? || prov == 'harness'
+
+    providers = h['providers']
+    if providers.is_a?(Array)
+      entry = providers.find { |p| p['name'].to_s.downcase == prov }
+      if entry
+        return !!entry['in_rotation'] && !!entry['configured']
+      end
+    end
+    true
+  end
+
+  # Returns the live list of provider IDs from 343-harness /health (same registry as :ai.providers),
+  # plus 'harness' for automatic routing.
+  def live_provider_names
+    h = cached_health
+    names = []
+    if h.is_a?(Hash) && h['providers'].is_a?(Array)
+      names = h['providers'].map { |p| p['name'].to_s.downcase }.reject(&:empty?).uniq
+    end
+    names << 'harness' unless names.include?('harness')
+    names
+  end
+
+  # Resolves a user-supplied provider name against the live 343-harness registry.
+  # Accepts 'ollama' as an alias for the live ollama protocol provider (e.g. 'local-ollama').
+  # Returns nil if the provider is not in the live registry.
+  def normalize_provider(prov)
+    p = prov.to_s.strip.downcase
+    return nil if p.empty?
+
+    names = live_provider_names
+    return p if names.include?(p)
+
+    # Alias 'ollama' -> live ollama provider (e.g. 'local-ollama')
+    if p == 'ollama'
+      h = cached_health
+      if h.is_a?(Hash) && h['providers'].is_a?(Array)
+        ollama_prov = h['providers'].find { |x| x['protocol'].to_s.downcase == 'ollama' }
+        return ollama_prov['name'].to_s.downcase if ollama_prov && ollama_prov['name']
+      end
+      return 'local-ollama' if names.include?('local-ollama')
+    end
+
+    nil
+  end
+
+  # Returns the live provider metadata hash (from provider_statuses) for a given provider ID.
+  def provider_info(prov)
+    norm = normalize_provider(prov) || prov.to_s.strip.downcase
+    return { id: 'harness', name: "343-harness (#{harness_url})", ready: !cached_health.nil?, default_model: 'auto' } if norm == 'harness'
+
+    provider_statuses.find { |st| st[:id].to_s.downcase == norm }
+  end
+
+  # Returns the live negotiated model IDs for a given provider from 343-harness /v1/models
+  # (and /health ollama.models for local Ollama). Never uses hardcoded model lists.
+  def models_for_provider(prov)
+    norm = normalize_provider(prov)
+    return [] unless norm
+
+    all_models = cached_list_models
+    if norm == 'harness'
+      return all_models.map { |m| m['id'].to_s }.reject(&:empty?).uniq
+    end
+
+    matched = all_models.select { |m| m['owned_by'].to_s.downcase == norm }.map { |m| m['id'].to_s }.reject(&:empty?).uniq
+
+    # For local Ollama provider, also include live models reported in /health if /v1/models omitted any
+    h = cached_health
+    if matched.empty? && h.is_a?(Hash)
+      p_entry = (h['providers'] || []).find { |p| p['name'].to_s.downcase == norm }
+      if p_entry && p_entry['protocol'].to_s.downcase == 'ollama'
+        matched = (h.dig('ollama', 'models') || []).map(&:to_s).reject(&:empty?).uniq
+      end
+    end
+
+    matched
+  end
+
+  # Looks up which live provider owns an exact model ID in 343-harness /v1/models.
+  def find_provider_for_model(model_id)
+    target = model_id.to_s.strip
+    return nil if target.empty?
+
+    entry = cached_list_models.find { |m| m['id'].to_s == target }
+    return entry['owned_by'].to_s.downcase if entry && entry['owned_by']
+
+    h = cached_health
+    if h.is_a?(Hash) && (h.dig('ollama', 'models') || []).include?(target)
+      return normalize_provider('ollama') || 'local-ollama'
+    end
+
+    nil
+  end
+
+  # Suggests the closest matching model IDs from a candidate list for an invalid model query.
+  def suggest_models(query, candidates, limit: 6)
+    q = query.to_s.strip.downcase
+    return candidates.take(limit) if q.empty?
+
+    scored = candidates.map do |cand|
+      c = cand.to_s.downcase
+      # Also compare against the basename after '/' or before ':' for better intuitive matches
+      short = c.split('/').last || c
+      base = short.split(':').first || short
+
+      score = if c == q
+                0
+              elsif c.start_with?(q) || short.start_with?(q) || base.start_with?(q)
+                1 + (c.length - q.length).abs * 0.01
+              elsif c.include?(q) || q.include?(base)
+                2 + (c.length - q.length).abs * 0.01
+              else
+                [damerau_levenshtein(q, c), damerau_levenshtein(q, short), damerau_levenshtein(q, base)].min + 3
+              end
+      [score, cand]
+    end
+
+    scored.sort_by { |s, c| [s, c.length, c] }.first(limit).map(&:last)
+  end
+
+  # Optimal String Alignment (Damerau-Levenshtein) edit distance.
+  def damerau_levenshtein(a, b)
+    s = a.to_s
+    t = b.to_s
+    m = s.length
+    n = t.length
+    return n if m == 0
+    return m if n == 0
+
+    d = Array.new(m + 1) { Array.new(n + 1, 0) }
+    (0..m).each { |i| d[i][0] = i }
+    (0..n).each { |j| d[0][j] = j }
+
+    (1..m).each do |i|
+      (1..n).each do |j|
+        cost = s[i - 1] == t[j - 1] ? 0 : 1
+        d[i][j] = [
+          d[i - 1][j] + 1,
+          d[i][j - 1] + 1,
+          d[i - 1][j - 1] + cost
+        ].min
+        if i > 1 && j > 1 && s[i - 1] == t[j - 2] && s[i - 2] == t[j - 1]
+          d[i][j] = [d[i][j], d[i - 2][j - 2] + cost].min
+        end
+      end
+    end
+    d[m][n]
   end
 
   # Resolves the concrete model name that will be used for a given provider/model pair.

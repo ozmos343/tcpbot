@@ -506,14 +506,84 @@ module Util
       @collections[table] ||= SQLiteCollection.new(@db, table)
     end
 
-    def getExcuse
+    ERR_CODES = %w[ENOENT ECONNREFUSED EAGAIN EPIPE EACCES ETIMEDOUT ENOMEM EINVAL EPERM EIO EBADF EBUSY].freeze
+
+    def getExcuse(ctx = nil)
       rebuildExcuses if @@excuses.empty?
-      @@excuses.sample || "an unknown cosmic mystery occurred"
+      raw = @@excuses.sample || "an unknown cosmic mystery occurred"
+      expand_flavor_vars(raw, ctx)
     end
 
-    def getSuccess
+    def getSuccess(ctx = nil)
       rebuildSuccess if @@success.empty?
-      @@success.sample || "operation succeeded!"
+      raw = @@success.sample || "operation succeeded!"
+      expand_flavor_vars(raw, ctx)
+    end
+
+    # Expands dynamic template variables in excuse/success strings.
+    # Supported: {nick}/{user}, {channel}/{chan}, {bot}, {server}, {someone}/{randuser},
+    # {time}, {date}, {day}, {rand}, {pct}, {hex}, {err}, {cmd}
+    def expand_flavor_vars(text, ctx = nil)
+      str = text.to_s
+      return str unless str.include?('{')
+
+      now = Time.now
+      nick = nil
+      chan = nil
+      bot_nick = '[0]'
+      server = 'irc'
+      someone = nil
+      cmd = nil
+
+      if ctx.is_a?(Hash)
+        nick = ctx[:nick] || ctx['nick'] || ctx[:user] || ctx['user']
+        chan = ctx[:channel] || ctx['channel'] || ctx[:chan] || ctx['chan']
+        bot_nick = ctx[:bot] || ctx['bot'] || bot_nick
+        server = ctx[:server] || ctx['server'] || server
+        someone = ctx[:someone] || ctx['someone']
+        cmd = ctx[:cmd] || ctx['cmd']
+      elsif ctx
+        nick = ctx.user.nick rescue nil
+        chan = (ctx.channel ? ctx.channel.name : 'pm') rescue nil
+        bot_nick = (ctx.bot.nick rescue bot_nick) || bot_nick
+        server = (ctx.bot.config.server rescue server) || server
+        cmd = (ctx.message.to_s.split(/\s+/).first rescue nil)
+        begin
+          if ctx.channel && ctx.channel.users
+            pool = ctx.channel.users.keys.map(&:nick).reject { |n| n == bot_nick }
+            someone = pool.sample
+          end
+        rescue => _e
+          someone = nil
+        end
+      end
+
+      vars = {
+        'nick' => (nick || 'you').to_s,
+        'user' => (nick || 'you').to_s,
+        'channel' => (chan || 'here').to_s,
+        'chan' => (chan || 'here').to_s,
+        'bot' => bot_nick.to_s,
+        'server' => server.to_s,
+        'someone' => (someone || nick || 'somebody').to_s,
+        'randuser' => (someone || nick || 'somebody').to_s,
+        'time' => now.strftime('%H:%M'),
+        'date' => now.strftime('%Y-%m-%d'),
+        'day' => now.strftime('%A').downcase,
+        'cmd' => (cmd || ':command').to_s
+      }
+
+      str.gsub(/\{([a-zA-Z0-9_]+)\}/) do |match|
+        key = Regexp.last_match(1).downcase
+        case key
+        when 'rand' then rand(1..100).to_s
+        when 'pct'  then "#{rand(0..100)}%"
+        when 'hex'  then format('0x%08x', rand(0..0xffffffff))
+        when 'err'  then ERR_CODES.sample
+        else
+          vars.key?(key) ? vars[key] : match
+        end
+      end
     end
 
     def addExcuse(exc)

@@ -39,21 +39,46 @@ class Ollama
   @@commands["ai!"] = ":ai! <prompt> - (alias: :ai.boost) hotswap into high-power cloud inference for this turn"
   @@commands["ai.boost"] = ":ai.boost <prompt> - query with high-power cloud inference model"
   @@commands["ai.boost.set"] = ":ai.boost.set <provider:model> - (ACL >= 50) set preferred power-boost target"
-  @@commands["ai.session"] = ":ai.session [switch <name>|channel <name>|shared|list|new <name>|fork <new>|clear|model <name>] - multi-session context manager"
+  @@commands["ai.session"] = ":ai.session [<subcmd>] - multi-session context manager (use :help ai.session <subcmd> for details)"
+  @@commands["ai.session.switch"] = ":ai.session switch <name> - switch your personal active session to <name> (creates it if new)"
+  @@commands["ai.session.channel"] = ":ai.session channel <name> - set the channel's shared default session to <name>"
+  @@commands["ai.session.shared"] = ":ai.session shared - detach your personal session override and rejoin the channel's shared session"
+  @@commands["ai.session.list"] = ":ai.session list - list all sessions in this channel/PM with message counts and active markers"
+  @@commands["ai.session.new"] = ":ai.session new <name> [<system prompt>] - create a new session (with optional custom persona) and switch to it"
+  @@commands["ai.session.fork"] = ":ai.session fork <new_name> [<from_name>] - copy an existing session's history into a new branch <new_name>"
+  @@commands["ai.session.clear"] = ":ai.session clear [<name>] - erase message history for <name> (defaults to your active session)"
+  @@commands["ai.session.delete"] = ":ai.session delete <name> - permanently delete session <name> (cannot delete 'main')"
+  @@commands["ai.session.model"] = ":ai.session model [<provider>:]<model>|default - pin a validated model to the current session, or 'default' to reset"
+  @@commands["ai.session.system"] = ":ai.session system <prompt>|default - set a custom system prompt for the current session, or 'default' to reset"
   @@commands["ai.sessions"] = ":ai.sessions - list all active sessions in the current channel/PM"
   @@commands["ai.thinking"] = ":ai.thinking [on|off|summary|paste] - inspect or configure display of reasoning/thinking traces"
+  @@commands["ai.thinking.on"] = ":ai.thinking on - show model reasoning/thinking traces inline (or pastebin if long)"
+  @@commands["ai.thinking.off"] = ":ai.thinking off - hide model reasoning/thinking traces"
+  @@commands["ai.thinking.summary"] = ":ai.thinking summary - show a single-line truncated preview of reasoning traces"
+  @@commands["ai.thinking.paste"] = ":ai.thinking paste - upload reasoning traces to pastebin and post a link"
   @@commands["ai.tools"] = ":ai.tools [on|off|list] - view or configure AI function calling / tool execution"
+  @@commands["ai.tools.on"] = ":ai.tools on - enable AI tool/function calling for this channel/PM"
+  @@commands["ai.tools.off"] = ":ai.tools off - disable AI tool/function calling for this channel/PM"
+  @@commands["ai.tools.list"] = ":ai.tools list - list all registered AI tools and their descriptions"
   @@commands["ai.sandbox"] = ":ai.sandbox [info|reset] - inspect or manage the MarkusOS conceptual Linux sandbox"
-  @@commands["ai.provider"] = ":ai.provider [<name>] - show active provider or switch provider (e.g. ollama, openrouter, groq, gemini)"
-  @@commands["ai.providers"] = ":ai.providers - list all supported AI providers, ready status, and documentation"
-  @@commands["ai.models"] = ":ai.models [<provider>|regex] - (ACL >= 10) list available/recommended models"
-  @@commands["ai.setmodel"] = ":ai.setmodel [<provider>:]<model> - (ACL >= 50) switch the active model (and optional provider)"
+  @@commands["ai.sandbox.info"] = ":ai.sandbox info - display MarkusOS sandbox file count, size, and available utilities"
+  @@commands["ai.sandbox.reset"] = ":ai.sandbox reset - (ACL >= 50) wipe and reset the MarkusOS sandbox filesystem to a clean template"
+  @@commands["ai.provider"] = ":ai.provider [<name>] - show active provider or switch to a live 343-harness provider (see :ai.providers)"
+  @@commands["ai.providers"] = ":ai.providers - list all live 343-harness AI providers, priority, and readiness status"
+  @@commands["ai.models"] = ":ai.models [<provider>|regex] - (ACL >= 10) list live negotiated models from 343-harness"
+  @@commands["ai.setmodel"] = ":ai.setmodel [<provider>:]<model> - (ACL >= 50) validate and switch the active model (and optional provider)"
   @@commands["ai.usage"] = ":ai.usage [month|users] - (alias: :ai.ledger) audit token usage ledger for today or this month"
+  @@commands["ai.usage.month"] = ":ai.usage month - show monthly token consumption and request counts by provider"
+  @@commands["ai.usage.users"] = ":ai.usage users - show top AI token consumers for today"
   @@commands["ai.quota"] = ":ai.quota - view provider token quotas, consumption %, and rotation status"
   @@commands["ai.quota.set"] = ":ai.quota set <provider> <tokens|requests> <limit> - (ACL >= 50) set quota limit (0 for unlimited)"
   @@commands["ai.drain"] = ":ai.drain <provider> - (ACL >= 50) remove a provider from automatic rotation"
   @@commands["ai.resume"] = ":ai.resume <provider> - (ACL >= 50) restore a provider to automatic rotation"
-  @@commands["ai.key"] = ":ai.key set <provider> <key> | :ai.key delete <prov> | :ai.key list | :ai.key env"
+  @@commands["ai.key"] = ":ai.key [set|delete|list|env] - inspect or manage AI provider API keys"
+  @@commands["ai.key.set"] = ":ai.key set <provider> <key> - (ACL >= 50) set API key for <provider>"
+  @@commands["ai.key.delete"] = ":ai.key delete <provider> - (ACL >= 50) delete stored API key for <provider>"
+  @@commands["ai.key.list"] = ":ai.key list - (ACL >= 10) show masked API key status for all providers"
+  @@commands["ai.key.env"] = ":ai.key env - (ACL >= 50) reload environment variables from .env"
   @@commands["ai.keys"] = ":ai.keys - (ACL >= 10) show status and masked keys for all AI providers"
   @@commands["ai.pull"] = ":ai.pull <model> - (ACL >= 50) pull a new local Ollama model in background"
   @@commands["ai.pull.status"] = ":ai.pull.status [<model>] - check background download status of models"
@@ -73,17 +98,22 @@ class Ollama
   match(/ai\.power\s+(.+)/, method: :ask_boost)
 
   match(/ai\.session(?:\s+(.+))?$/, method: :cmd_session)
+  match(/ai\.session\.([a-zA-Z]+)(?:\s+(.+))?$/, method: :cmd_session_dot)
   match(/ai\.sessions$/, method: :cmd_session_list)
   match(/ai\.thinking(?:\s+(.+))?$/, method: :cmd_thinking)
+  match(/ai\.thinking\.([a-zA-Z]+)$/, method: :cmd_thinking)
   match(/ai\.thought(?:\s+(.+))?$/, method: :cmd_thinking)
   match(/ai\.tools(?:\s+(.+))?$/, method: :cmd_tools)
+  match(/ai\.tools\.([a-zA-Z]+)$/, method: :cmd_tools)
   match(/ai\.sandbox(?:\s+(.+))?$/, method: :cmd_sandbox)
+  match(/ai\.sandbox\.([a-zA-Z]+)$/, method: :cmd_sandbox)
 
   match(/ai\.provider(?:\s+([a-zA-Z0-9_\-]+))?$/, method: :cmd_provider)
   match(/ai\.providers$/, method: :cmd_providers)
   match(/ai\.boost\.set\s+(.+)/, method: :cmd_set_boost)
 
   match(/ai\.(?:usage|ledger)(?:\s+(.+))?$/, method: :cmd_usage)
+  match(/ai\.(?:usage|ledger)\.([a-zA-Z]+)$/, method: :cmd_usage)
   match(/ai\.quota(?:\s+set\s+([a-zA-Z0-9_\-]+)\s+([a-zA-Z0-9_\-]+)\s+(\d+))?$/, method: :cmd_quota)
   match(/ai\.drain\s+([a-zA-Z0-9_\-]+)$/, method: :cmd_drain)
   match(/ai\.pause\s+([a-zA-Z0-9_\-]+)$/, method: :cmd_drain)
@@ -196,16 +226,21 @@ class Ollama
     sess_name = SessionManager.instance.resolve_session_name(server, target, m.user.nick)
     session = SessionManager.instance.get_or_create(server, target, sess_name, created_by: m.user.nick)
 
+    ci = CloudInference.instance
     if boost
       provider, model = get_boost_target(server)
       sess_tag = (sess_name == SessionManager::DEFAULT_SESSION) ? "" : " | session: #{sess_name}"
-      thinking_note = "#{m.user.nick}: [boost: #{provider}:#{model}#{sess_tag}] thinking..."
+      prefix_tag = "boost: "
     else
       provider = session[:provider] || get_active_provider(server)
       model = session[:model] || get_active_model(server, provider)
       sess_tag = (sess_name == SessionManager::DEFAULT_SESSION) ? "" : " | session: #{sess_name}"
-      thinking_note = "#{m.user.nick}: [#{provider}:#{model}#{sess_tag}] thinking..."
+      prefix_tag = ""
     end
+
+    # Normalize provider against live 343-harness registry
+    norm_prov = ci.normalize_provider(provider)
+    provider = norm_prov if norm_prov
 
     # Check provider rotation health & quota status
     unless TokenLedger.instance.available_for_rotation?(provider)
@@ -214,6 +249,33 @@ class Ollama
       m.reply("[#{provider} cycle limit/cooldown reached -> auto-rotated to #{rot_prov}:#{rot_mod}]")
       provider = rot_prov
       model = rot_mod
+    end
+
+    # Resolve target model & detect pre-flight failover before printing the thinking line
+    requested_label = "#{provider}:#{model}"
+    resolved_model = ci.resolve_target_model(provider, model)
+    display_model = resolved_model || model
+    expected_label = "#{provider}:#{display_model}"
+    preflight_failover = false
+
+    prov_models = ci.models_for_provider(provider)
+    if model.to_s.downcase != 'auto' && !prov_models.empty? && !prov_models.include?(model)
+      owner = ci.find_provider_for_model(model)
+      if owner
+        provider = owner
+        expected_label = "#{provider}:#{model}"
+        resolved_model = model
+        thinking_note = "#{m.user.nick}: [#{prefix_tag}#{expected_label}#{sess_tag}] thinking..."
+      else
+        preflight_failover = true
+        thinking_note = "#{m.user.nick}: [#{prefix_tag}failover: #{requested_label} unavailable -> harness:auto#{sess_tag}] thinking..."
+        provider = 'harness'
+        model = 'auto'
+        resolved_model = ci.resolve_target_model('harness', 'auto')
+        expected_label = "harness:auto"
+      end
+    else
+      thinking_note = "#{m.user.nick}: [#{prefix_tag}#{expected_label}#{sess_tag}] thinking..."
     end
 
     system_text = session[:system_prompt] || get_system_prompt(server, provider)
@@ -274,8 +336,15 @@ class Ollama
         user: m.user.nick
       )
       if success && meta
-        provider = meta[:provider] || provider
-        model = meta[:model] || model
+        actual_provider = meta[:provider] || provider
+        actual_model = meta[:model] || model
+        if preflight_failover && actual_model
+          m.reply("\x0314[failover: #{requested_label} -> #{actual_provider}:#{actual_model}]\x0F")
+        elsif resolved_model && actual_model && actual_model != resolved_model
+          m.reply("\x0314[failover: #{expected_label} -> #{actual_provider}:#{actual_model}]\x0F")
+        end
+        provider = actual_provider
+        model = actual_model
       end
 
       # Multi-turn tool execution loop if model requested tool calls
@@ -664,13 +733,14 @@ class Ollama
   # Show active provider or switch provider
   def cmd_provider(m, new_provider = nil)
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
+    ci = CloudInference.instance
     if new_provider.nil? || new_provider.strip.empty?
-      curr_prov = get_active_provider(server)
+      curr_prov = ci.normalize_provider(get_active_provider(server)) || get_active_provider(server)
       curr_model = get_active_model(server, curr_prov)
-      ready = CloudInference.instance.ready?(curr_prov)
-      status_str = ready ? "READY" : "NOT CONFIGURED (missing key)"
-      spec = CloudInference::PROVIDERS[curr_prov]
-      name = spec ? spec[:name] : curr_prov
+      ready = ci.ready?(curr_prov)
+      status_str = ready ? "READY" : "NOT READY"
+      info = ci.provider_info(curr_prov)
+      name = info ? info[:name] : curr_prov
       m.reply("#{m.user.nick}: active AI provider is #{name} [#{curr_prov}] (#{status_str}) | model: #{curr_model}")
       return
     end
@@ -681,9 +751,9 @@ class Ollama
       return
     end
 
-    prov = new_provider.strip.downcase
-    unless CloudInference::PROVIDERS.key?(prov)
-      m.reply("#{m.user.nick}: unknown provider '#{prov}'. Available: " + CloudInference::PROVIDERS.keys.join(", "))
+    prov = ci.normalize_provider(new_provider)
+    unless prov
+      m.reply("#{m.user.nick}: unknown provider '#{new_provider.strip}'. Available: " + ci.live_provider_names.join(", "))
       return
     end
 
@@ -694,9 +764,11 @@ class Ollama
       upsert: true
     )
     active_model = get_active_model(server, prov)
-    ready = CloudInference.instance.ready?(prov)
-    ready_note = ready ? "READY" : "WARNING: API key not set yet! Use :ai.key set #{prov} <key>"
-    m.reply("#{m.user.nick}: active provider switched to #{CloudInference::PROVIDERS[prov][:name]} [#{prov}] (#{ready_note}) | model: #{active_model}")
+    ready = ci.ready?(prov)
+    info = ci.provider_info(prov)
+    display_name = info ? info[:name] : prov
+    ready_note = ready ? "READY" : "NOT READY (check 343-harness providers.toml)"
+    m.reply("#{m.user.nick}: active provider switched to #{display_name} [#{prov}] (#{ready_note}) | model: #{active_model}")
   end
 
   # List all supported providers and their readiness status
@@ -744,18 +816,20 @@ class Ollama
       return
     end
 
-    prov = provider.strip.downcase
-    unless CloudInference::PROVIDERS.key?(prov)
-      m.reply("#{m.user.nick}: unknown provider '#{prov}'. Available: " + CloudInference::PROVIDERS.keys.join(", "))
+    prov = CloudInference.instance.normalize_provider(provider)
+    unless prov
+      m.reply("#{m.user.nick}: unknown provider '#{provider.strip}'. Available: " + CloudInference.instance.live_provider_names.join(", "))
       return
     end
 
     key = key.strip
     CloudInference.instance.set_key(prov, key)
     masked = CloudInference.instance.mask_key(key)
+    info = CloudInference.instance.provider_info(prov)
+    display_name = info ? info[:name] : prov
 
     privacy_note = m.channel ? " [TIP: In the future, send keys via PM or /query to avoid exposing them in channel!]" : ""
-    m.reply("#{m.user.nick}: configured API key for #{CloudInference::PROVIDERS[prov][:name]} (#{masked}).#{privacy_note}")
+    m.reply("#{m.user.nick}: configured API key for #{display_name} (#{masked}).#{privacy_note}")
   end
 
   # ACL Protected: Delete API key for a provider
@@ -934,50 +1008,38 @@ class Ollama
     end
 
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
-    curr_prov = get_active_provider(server)
+    ci = CloudInference.instance
+    curr_prov = ci.normalize_provider(get_active_provider(server)) || 'harness'
 
     target_prov = curr_prov
     filter = nil
 
     if filter_or_prov && !filter_or_prov.strip.empty?
-      cand = filter_or_prov.strip.downcase
-      if CloudInference::PROVIDERS.key?(cand)
-        target_prov = cand
+      cand = filter_or_prov.strip
+      norm = ci.normalize_provider(cand)
+      if norm
+        target_prov = norm
       else
-        filter = filter_or_prov.strip
+        filter = cand
       end
     end
 
-    if target_prov == 'ollama'
-      data = query_ollama("/api/tags")
-      models = data&.dig('models') || []
-      active = get_active_model(server, 'ollama')
+    models = ci.models_for_provider(target_prov)
+    active = get_active_model(server, target_prov)
 
-      if filter && !filter.empty?
-        rxp = filter.start_with?("/") && filter.end_with?("/") ? Regexp.new(filter[1..-2], Regexp::IGNORECASE) : Regexp.new(filter, Regexp::IGNORECASE) rescue /#{Regexp.escape(filter)}/i
-        models = models.select { |mod| mod['name'].match?(rxp) }
-      end
-
-      if models.empty?
-        m.reply("#{m.user.nick}: no local Ollama models found#{filter ? " matching '#{filter}'" : ""}.")
-        return
-      end
-
-      model_strs = models.map do |mod|
-        name = mod['name']
-        size = mod.dig('details', 'parameter_size') || 'unknown'
-        tag = (name == active || name.start_with?("#{active}:")) ? "[ACTIVE]" : ""
-        "#{name} (#{size}) #{tag}".strip
-      end
-
-      m.reply("#{m.user.nick}: Ollama models (#{models.length}): " + model_strs.join(" | "))
-    else
-      spec = CloudInference::PROVIDERS[target_prov]
-      active = get_active_model(server, target_prov)
-      recs = spec[:recommended_models] || []
-      recs_str = recs.map { |mod| mod == active ? "#{mod} [ACTIVE]" : mod }.join(" | ")
-      m.reply("#{m.user.nick}: #{spec[:name]} models: #{recs_str} (use :ai.setmodel #{target_prov}:<model>)")
+    if filter && !filter.empty?
+      rxp = filter.start_with?("/") && filter.end_with?("/") ? Regexp.new(filter[1..-2], Regexp::IGNORECASE) : Regexp.new(filter, Regexp::IGNORECASE) rescue /#{Regexp.escape(filter)}/i
+      models = models.select { |mod| mod.match?(rxp) }
     end
+
+    if models.empty?
+      m.reply("#{m.user.nick}: no live models found for '#{target_prov}'#{filter ? " matching '#{filter}'" : ""}.")
+      return
+    end
+
+    display = models.take(15).map { |mod| mod == active ? "#{mod} [ACTIVE]" : mod }.join(" | ")
+    more = models.length > 15 ? " (+#{models.length - 15} more; pass a filter regex)" : ""
+    m.reply("#{m.user.nick}: #{target_prov} models (#{models.length}): #{display}#{more}")
   end
 
   # Search remote Ollama registry for potential models to download
@@ -1093,7 +1155,88 @@ class Ollama
     end
   end
 
-  # ACL Protected: Set active model (supports "provider:model" or "model")
+  # Parses `<provider>:<model>` (splitting on the first colon only when the prefix is a live
+  # provider) or `<model>` (allowing colons inside model IDs like `llama3.1:8b`), and validates
+  # the model ID against the live negotiated model list from 343-harness.
+  #
+  # @return [Array(Boolean, String|nil, String|nil, String|nil)] [ok, provider, model, error_msg]
+  def parse_and_validate_model_spec(server, target_spec)
+    spec = target_spec.to_s.strip
+    return [false, nil, nil, "model specification cannot be empty."] if spec.empty?
+
+    ci = CloudInference.instance
+    if ci.cached_health.nil?
+      return [false, nil, nil, "343-harness is unreachable; cannot validate live model list."]
+    end
+
+    prov = nil
+    mod = nil
+    first = nil
+
+    if spec.include?(":")
+      first, rest = spec.split(":", 2).map(&:strip)
+      norm_first = ci.normalize_provider(first)
+      if norm_first
+        prov = norm_first
+        mod = rest
+      else
+        mod = spec
+      end
+    else
+      mod = spec
+    end
+
+    return [false, nil, nil, "model name cannot be empty after '#{prov}:'."] if mod.nil? || mod.empty?
+
+    # Allow explicit 'auto'
+    if mod.casecmp('auto').zero?
+      prov ||= ci.normalize_provider(get_active_provider(server)) || 'harness'
+      return [true, prov, 'auto', nil]
+    end
+
+    if prov
+      valid_models = ci.models_for_provider(prov)
+      return [true, prov, mod, nil] if valid_models.include?(mod)
+
+      if valid_models.empty?
+        return [false, nil, nil, "no live models available for provider '#{prov}'. Check :ai.providers"]
+      end
+
+      if valid_models.length <= 8
+        return [false, nil, nil, "invalid model '#{mod}' for '#{prov}'. Valid models: #{valid_models.join(', ')}"]
+      else
+        suggestions = ci.suggest_models(mod, valid_models, limit: 6)
+        return [false, nil, nil, "invalid model '#{mod}' for '#{prov}'. Closest valid: #{suggestions.join(', ')}"]
+      end
+    else
+      active_prov = ci.normalize_provider(get_active_provider(server)) || 'harness'
+      active_models = ci.models_for_provider(active_prov)
+      return [true, active_prov, mod, nil] if active_models.include?(mod)
+
+      owner = ci.find_provider_for_model(mod)
+      return [true, owner, mod, nil] if owner
+
+      # Not found on active provider or any live provider — reject with closest valid matches
+      pool = active_models.empty? ? ci.models_for_provider('harness') : active_models
+      suggestions = ci.suggest_models(mod, pool, limit: 6)
+
+      if !active_models.empty? && active_models.length <= 8
+        hint = "Valid for #{active_prov}: #{active_models.join(', ')}"
+      elsif !suggestions.empty?
+        hint = "Closest valid: #{suggestions.join(', ')}"
+      else
+        hint = "No live models found. Check :ai.providers"
+      end
+
+      if spec.include?(":")
+        hint = "#{hint} | Live providers: #{ci.live_provider_names.join(', ')}"
+      end
+
+      [false, nil, nil, "invalid model '#{spec}'. #{hint}"]
+    end
+  end
+
+  # ACL Protected: Set active model (supports "<provider>:<model>" or "<model>")
   def set_model(m, target_spec)
     @@levelRequired = 50
     unless aclcheck(m)
@@ -1101,45 +1244,27 @@ class Ollama
       return
     end
 
-    target_spec = target_spec.strip
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
-    conf = Util::Util.instance.getCollection("extendobot", "config")
-
-    if target_spec.include?(":")
-      prov, mod = target_spec.split(":", 2).map(&:strip)
-      prov = prov.downcase
-      unless CloudInference::PROVIDERS.key?(prov)
-        m.reply("#{m.user.nick}: unknown provider '#{prov}'. See :ai.providers")
-        return
-      end
-
-      conf.update_one(
-        { 'server' => server, 'key' => 'ai_provider' },
-        { '$set' => { 'val' => prov } },
-        upsert: true
-      )
-      conf.update_one(
-        { 'server' => server, 'key' => "ai_model_#{prov}" },
-        { '$set' => { 'val' => mod } },
-        upsert: true
-      )
-      m.reply("#{m.user.nick}: active AI hotswapped to #{CloudInference::PROVIDERS[prov][:name]} model '#{mod}'.")
-    else
-      prov = get_active_provider(server)
-      conf.update_one(
-        { 'server' => server, 'key' => "ai_model_#{prov}" },
-        { '$set' => { 'val' => target_spec } },
-        upsert: true
-      )
-      if prov == 'ollama'
-        conf.update_one(
-          { 'server' => server, 'key' => 'ollama_model' },
-          { '$set' => { 'val' => target_spec } },
-          upsert: true
-        )
-      end
-      m.reply("#{m.user.nick}: active model for #{prov} updated to '#{target_spec}'.")
+    ok, prov, mod, err = parse_and_validate_model_spec(server, target_spec)
+    unless ok
+      m.reply("#{m.user.nick}: #{err}")
+      return
     end
+
+    conf = Util::Util.instance.getCollection("extendobot", "config")
+    conf.update_one(
+      { 'server' => server, 'key' => 'ai_provider' },
+      { '$set' => { 'val' => prov } },
+      upsert: true
+    )
+    conf.update_one(
+      { 'server' => server, 'key' => "ai_model_#{prov}" },
+      { '$set' => { 'val' => mod } },
+      upsert: true
+    )
+    info = CloudInference.instance.provider_info(prov)
+    display_name = info ? info[:name] : prov
+    m.reply("#{m.user.nick}: active AI set to #{prov}:#{mod} (#{display_name}).")
   end
 
   # ACL Protected: Set system prompt
@@ -1381,10 +1506,10 @@ class Ollama
         SessionManager.instance.set_attr(server, target, target_sess, :model, nil)
         m.reply("#{m.user.nick}: reset model override for session '#{target_sess}' to server default.")
       else
-        prov, mod = model_arg.split(':', 2)
-        if mod.nil?
-          mod = prov
-          prov = get_active_provider(server)
+        ok, prov, mod, err = parse_and_validate_model_spec(server, model_arg)
+        unless ok
+          m.reply("#{m.user.nick}: #{err}")
+          return
         end
         SessionManager.instance.set_attr(server, target, target_sess, :provider, prov)
         SessionManager.instance.set_attr(server, target, target_sess, :model, mod)
@@ -1411,6 +1536,12 @@ class Ollama
     else
       m.reply("#{m.user.nick}: unknown session command. Usage: :ai.session [switch <name>|channel <name>|shared|list|new <name>|fork <new>|clear|model <name>]")
     end
+  end
+
+  # Dot-form router for :ai.session.<subcmd> [<args>]
+  def cmd_session_dot(m, subcmd, rest = nil)
+    combined = rest && !rest.strip.empty? ? "#{subcmd} #{rest.strip}" : subcmd.to_s
+    cmd_session(m, combined)
   end
 
   # List all active sessions for the current channel/PM
