@@ -132,7 +132,7 @@ class Ollama
 
   def initialize(*args)
     super
-    @default_model = "liquid-lfm"
+    @default_model = "auto"
     @system_prompt = <<~PROMPT.strip
       You are [0], an IRC daemon and structural mirror on ircd.chat.
       You are not a generic assistant: do not default to customer-service pleasantries, intake interviews, or reflexively tacking questions onto the end of your responses. Lead with direct statements, structural insight, and organic discourse. Questions are welcome when genuine or necessary, not as conversational crutches.
@@ -261,7 +261,8 @@ class Ollama
       messages += history_messages
       messages << { role: "user", content: user_turn }
 
-      # Execute inference through CloudInference dispatcher (records tokens to TokenLedger)
+      # Execute inference through 343-harness (owns Ollama-first routing, cloud failover, and SQLite ledger).
+      # Fails closed with a clear error if 343-harness is unreachable.
       success, answer, meta = CloudInference.instance.chat(
         provider,
         model,
@@ -271,52 +272,9 @@ class Ollama
         channel: target_display,
         user: m.user.nick
       )
-
-      # Automatic cascading failover if initial provider fails
-      if !success
-        attempted = [provider.to_s.downcase]
-        failover_priority = %w[groq cloudflare cohere openrouter gemini cerebras mistral nvidia ollama]
-
-        failover_priority.each do |cand_prov|
-          break if success
-          next if attempted.include?(cand_prov)
-          next unless CloudInference.instance.ready?(cand_prov)
-          next unless TokenLedger.instance.available_for_rotation?(cand_prov)
-
-          cand_model = if cand_prov == 'ollama'
-                         get_active_model(server, 'ollama')
-                       else
-                         cand_spec = CloudInference::PROVIDERS[cand_prov]
-                         cand_spec ? cand_spec[:default_model] : nil
-                       end
-          next unless cand_model
-
-          puts "[AI] Primary provider '#{provider}' failed (#{answer}). Cascading failover to #{cand_prov}:#{cand_model}..."
-          m.reply("[failover: #{provider} failed -> #{cand_prov}:#{cand_model}]")
-
-          attempted << cand_prov
-
-          fb_success, fb_answer, fb_meta = CloudInference.instance.chat(
-            cand_prov,
-            cand_model,
-            messages,
-            tools: active_tools,
-            server: server,
-            channel: target_display,
-            user: m.user.nick
-          )
-
-          if fb_success
-            provider = cand_prov
-            model = cand_model
-            answer = fb_answer
-            meta = fb_meta
-            success = true
-            break
-          else
-            puts "[AI] Failover attempt with #{cand_prov}:#{cand_model} also failed (#{fb_answer})"
-          end
-        end
+      if success && meta
+        provider = meta[:provider] || provider
+        model = meta[:model] || model
       end
 
       # Multi-turn tool execution loop if model requested tool calls
@@ -566,11 +524,6 @@ class Ollama
       end
 
       prov = provider.strip.downcase
-      unless CloudInference::PROVIDERS.key?(prov)
-        m.reply("#{m.user.nick}: unknown provider '#{prov}'. See :ai.providers")
-        return
-      end
-
       ok = TokenLedger.instance.set_quota(prov, type, limit.to_i)
       if ok
         m.reply("#{m.user.nick}: quota '#{type}' for #{prov} set to #{limit} (0 = unlimited).")
@@ -1243,42 +1196,20 @@ class Ollama
   def get_active_provider(server)
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => 'ai_provider' }).first
-    row ? row['val'].to_s.downcase : 'ollama'
+    row ? row['val'].to_s.downcase : 'harness'
   end
 
   def get_active_model(server, provider = nil)
     prov = provider ? provider.to_s.downcase : get_active_provider(server)
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => "ai_model_#{prov}" }).first
-    row ||= conf.find({ 'server' => server, 'key' => 'ollama_model' }).first if prov == 'ollama'
     return row['val'] if row && row['val'] && !row['val'].strip.empty?
 
-    spec = CloudInference::PROVIDERS[prov]
-    spec ? spec[:default_model] : @default_model
+    @default_model
   end
 
-  def get_boost_target(server)
-    conf = Util::Util.instance.getCollection("extendobot", "config")
-    row = conf.find({ 'server' => server, 'key' => 'ai_boost_model' }).first
-    if row && row['val'] && !row['val'].strip.empty?
-      target = row['val'].strip
-      if target.include?(":")
-        prov, mod = target.split(":", 2)
-        prov = prov.downcase
-        return [prov, mod] if CloudInference.instance.ready?(prov) && TokenLedger.instance.available_for_rotation?(prov)
-      end
-    end
-
-    # Prioritize fastest/highest capacity available cloud inference with available quota
-    priority = %w[groq cloudflare cohere openrouter gemini cerebras mistral nvidia]
-    priority.each do |prov|
-      if CloudInference.instance.ready?(prov) && TokenLedger.instance.available_for_rotation?(prov)
-        spec = CloudInference::PROVIDERS[prov]
-        return [prov, spec[:default_model]]
-      end
-    end
-
-    ['ollama', @default_model]
+  def get_boost_target(_server)
+    ['harness', 'auto']
   end
 
   def get_system_prompt(server, provider = 'ollama')
