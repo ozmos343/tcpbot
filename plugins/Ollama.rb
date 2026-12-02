@@ -1196,7 +1196,8 @@ class Ollama
 
     if prov
       valid_models = ci.models_for_provider(prov)
-      return [true, prov, mod, nil] if valid_models.include?(mod)
+      resolved = resolve_exact_or_tag_match(mod, valid_models)
+      return [true, prov, resolved, nil] if resolved
 
       if valid_models.empty?
         return [false, nil, nil, "no live models available for provider '#{prov}'. Check :ai.providers"]
@@ -1211,10 +1212,19 @@ class Ollama
     else
       active_prov = ci.normalize_provider(get_active_provider(server)) || 'harness'
       active_models = ci.models_for_provider(active_prov)
-      return [true, active_prov, mod, nil] if active_models.include?(mod)
+      resolved = resolve_exact_or_tag_match(mod, active_models)
+      return [true, active_prov, resolved, nil] if resolved
 
       owner = ci.find_provider_for_model(mod)
       return [true, owner, mod, nil] if owner
+
+      # Check unambiguous tag match across all live providers (e.g. `phi4-mini` -> `phi4-mini:latest`)
+      all_models = ci.models_for_provider('harness')
+      resolved_any = resolve_exact_or_tag_match(mod, all_models)
+      if resolved_any
+        owner_any = ci.find_provider_for_model(resolved_any) || active_prov
+        return [true, owner_any, resolved_any, nil]
+      end
 
       # Not found on active provider or any live provider — reject with closest valid matches
       pool = active_models.empty? ? ci.models_for_provider('harness') : active_models
@@ -1234,6 +1244,20 @@ class Ollama
 
       [false, nil, nil, "invalid model '#{spec}'. #{hint}"]
     end
+  end
+
+  # Resolves an exact model ID, or an unambiguous `<name>:<tag>` shorthand (e.g. `phi4-mini` -> `phi4-mini:latest`)
+  # when the user omits the `:tag` suffix.
+  def resolve_exact_or_tag_match(mod, candidates)
+    return nil if candidates.nil? || candidates.empty?
+    return mod if candidates.include?(mod)
+    return nil if mod.include?(":")
+
+    latest = "#{mod}:latest"
+    return latest if candidates.include?(latest)
+
+    tag_matches = candidates.select { |c| c.start_with?("#{mod}:") }
+    tag_matches.length == 1 ? tag_matches.first : nil
   end
 
   # ACL Protected: Set active model (supports "<provider>:<model>" or "<model>")
