@@ -242,12 +242,13 @@ class Ollama
         sum_count = session[:summarized_count] || 0
       end
 
-      # Check available tools for function calling
-      tools_active = ToolManager.instance.tools_enabled?(server, target, sess_name)
+      # Check available tools for function calling (skip if resolved model does not support tools)
+      tools_active = ToolManager.instance.tools_enabled?(server, target, sess_name) &&
+                     CloudInference.instance.supports_tools?(provider, model)
       active_tools = tools_active ? ToolManager.instance.active_tool_definitions(server, target) : nil
 
-      if tools_active && !system_text.include?("TOOL USAGE RULES")
-        system_text = "#{system_text}\n\n[TOOL USAGE RULES]\n- You communicate directly in IRC chat. Always respond to greetings and general conversation directly with normal text.\n- NEVER call the `bash` tool to `echo` or `printf` a message to the user.\n- ONLY use tools when external computation, sandbox execution, file manipulation, or web fetching are strictly necessary."
+      if tools_active && !system_text.include?("TOOL USAGE RULES") && !system_text.include?("Note on tools:")
+        system_text = "#{system_text}\n\nNote on tools: you are chatting directly on IRC, so answer greetings and normal conversation in plain text. Never call bash echo or printf just to speak to the user; only use tools when you genuinely need to run a command, inspect files, or fetch a URL."
       end
 
       # Construct multi-turn messages array with summary and user attribution
@@ -398,24 +399,84 @@ class Ollama
       thinking_mode = SessionManager.instance.thinking_mode(server, target, sess_name)
       display_thinking(m, meta[:thinking], thinking_mode) if meta && meta[:thinking]
 
-      clean_answer = answer.strip.downcase
+      clean_answer = strip_markdown(answer).strip.downcase
 
-      # Record turn into persistent session history
+      # Record turn into persistent session history (without model prefix tag)
       SessionManager.instance.add_turn(server, target, sess_name, user_turn, clean_answer)
 
-      lines = clean_answer.split(/\r?\n/).reject(&:empty?)
+      lines = clean_answer.split(/\r?\n/).map(&:strip).reject(&:empty?)
+      model_tag = "\x0314[#{model}]\x0F"
 
       if lines.length <= 4 && clean_answer.length <= 400
-        lines.each { |l| m.reply(l) }
+        lines.each_with_index do |l, idx|
+          m.reply(idx == 0 ? "#{model_tag} #{l}" : l)
+        end
       else
         first_lines = lines.take(3)
-        first_lines.each { |l| m.reply(l) }
+        first_lines.each_with_index do |l, idx|
+          m.reply(idx == 0 ? "#{model_tag} #{l}" : l)
+        end
         paste_link = paste(clean_answer, "AI Response to #{m.user.nick} (#{provider}:#{model})")
         if paste_link
           m.reply("Full response: #{paste_link}")
         end
       end
     end
+  end
+
+  # Strips excess markdown formatting for clean IRC output while preserving *emphasis*.
+  #
+  # @param text [String, nil] Raw model output
+  # @return [String] Cleaned text suitable for IRC
+  def strip_markdown(text)
+    return "" if text.nil?
+    s = text.to_s.dup
+
+    # 1. Strip fenced code block markers (```lang ... ```) while keeping inner content
+    s.gsub!(/^```[a-zA-Z0-9_+-]*[ \t]*\r?\n?/, '')
+    s.gsub!(/\r?\n?```[ \t]*$/, '')
+
+    # 2. Strip markdown headings (# Heading)
+    s.gsub!(/^[ \t]*\#{1,6}[ \t]+/, '')
+
+    # 3. Strip horizontal rules (---, ***, ___)
+    s.gsub!(/^[ \t]*(?:[-*_][ \t]*){3,}$/, '')
+
+    # 4. Strip markdown table separator lines (|---|---|) and simplify table pipes
+    s.gsub!(/^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$/, '')
+    s.gsub!(/^[ \t]*\|(.+)\|[ \t]*$/) { Regexp.last_match(1).split('|').map(&:strip).join(' / ') }
+
+    # 5. Strip blockquote markers (> quote)
+    s.gsub!(/^[ \t]*>[ \t]?/, '')
+
+    # 6. Strip markdown bullet prefixes (- item, * item, + item) without touching *emphasis*
+    s.gsub!(/^[ \t]*[-*+][ \t]+/, '')
+
+    # 7. Convert images ![alt](url) and links [label](url) to plain text
+    s.gsub!(/!\[([^\]]*)\]\(([^)]+)\)/) do
+      alt = Regexp.last_match(1).strip
+      url = Regexp.last_match(2).strip
+      alt.empty? ? url : "#{alt} (#{url})"
+    end
+    s.gsub!(/\[([^\]]+)\]\(([^)]+)\)/) do
+      label = Regexp.last_match(1).strip
+      url = Regexp.last_match(2).strip
+      label == url ? url : "#{label} (#{url})"
+    end
+
+    # 8. Convert bold/bold-italic (**text**, ***text***, __text__, ___text___) to single *text*
+    s.gsub!(/\*{2,3}([^*\n]+)\*{2,3}/, '*\1*')
+    s.gsub!(/_{2,3}([^_\n]+)_{2,3}/, '*\1*')
+    # Convert standalone _italic_ to *italic* without touching snake_case identifiers
+    s.gsub!(/(?<!\w)_([^_\n]+)_(?!\w)/, '*\1*')
+
+    # 9. Strip strikethrough (~~text~~) and inline code backticks (`code`)
+    s.gsub!(/~~([^~\n]+)~~/, '\1')
+    s.gsub!(/`([^`\n]+)`/, '\1')
+
+    # 10. Collapse excess blank lines
+    s.gsub!(/\n{3,}/, "\n\n")
+    s.strip
   end
 
   # Formats and outputs visible thinking trace if enabled.

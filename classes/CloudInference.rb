@@ -35,6 +35,13 @@ class CloudInference
 
   def initialize
     load_env
+    @cache_mutex = Mutex.new
+    @health_cache = nil
+    @health_cache_at = 0
+    @models_cache = nil
+    @models_cache_at = 0
+    @ollama_caps_cache = nil
+    @ollama_caps_cache_at = 0
   end
 
   def harness_url
@@ -106,6 +113,151 @@ class CloudInference
 
   def ready?(_provider = 'harness')
     !health.nil?
+  end
+
+  # Resolves the concrete model name that will be used for a given provider/model pair.
+  # When model is nil/"auto", inspects 343-harness /health to predict the active route
+  # (e.g., first local Ollama model when ollama_first is active).
+  def resolve_target_model(provider, model)
+    m = model.to_s.strip
+    return m unless m.empty? || m.casecmp('auto').zero?
+
+    h = cached_health
+    return nil unless h.is_a?(Hash)
+
+    prov = provider.to_s.strip.downcase
+    if (prov.empty? || prov == 'harness' || prov == 'ollama' || prov == 'local-ollama') &&
+       h['ollama_first'] && h.dig('ollama', 'up')
+      ollama_models = h.dig('ollama', 'models')
+      return ollama_models.first if ollama_models.is_a?(Array) && !ollama_models.empty?
+    end
+
+    providers = h['providers']
+    if providers.is_a?(Array)
+      if !prov.empty? && prov != 'harness'
+        match = providers.find { |p| p['name'].to_s.downcase == prov }
+        return match['model_pin'] if match && match['model_pin'] && !match['model_pin'].to_s.empty?
+      else
+        active = providers.find { |p| p['in_rotation'] }
+        return active['model_pin'] if active && active['model_pin'] && !active['model_pin'].to_s.empty?
+      end
+    end
+
+    nil
+  end
+
+  # Returns true if the resolved target model supports tool/function calling.
+  # Checks Ollama's live /api/tags capabilities for local models (since harness /v1/models
+  # may optimistically advertise supports_tools: true for all Ollama models), then falls
+  # back to 343-harness /v1/models `supports_tools`.
+  def supports_tools?(provider, model)
+    target_model = resolve_target_model(provider, model)
+    return true if target_model.nil? || target_model.empty?
+
+    h = cached_health
+    ollama_models = h.is_a?(Hash) ? (h.dig('ollama', 'models') || []) : []
+    prov = provider.to_s.strip.downcase
+
+    if prov == 'ollama' || prov == 'local-ollama' || ollama_models.include?(target_model)
+      base_url = (h.is_a?(Hash) && h.dig('ollama', 'base_url')) || ENV['OLLAMA_HOST'] || 'http://127.0.0.1:11434'
+      caps_map = cached_ollama_capabilities(base_url)
+      if caps_map.key?(target_model)
+        caps = caps_map[target_model]
+        return caps.include?('tools') if caps.is_a?(Array)
+      end
+    end
+
+    models = cached_list_models
+    entry = models.find { |m| m['id'].to_s == target_model }
+    return !!entry['supports_tools'] if entry && entry.key?('supports_tools')
+
+    true
+  rescue => _e
+    true
+  end
+
+  def cached_health(ttl = 30)
+    @cache_mutex.synchronize do
+      if @health_cache && (Time.now.to_i - @health_cache_at) < ttl
+        return @health_cache
+      end
+    end
+    fresh = health
+    @cache_mutex.synchronize do
+      @health_cache = fresh
+      @health_cache_at = Time.now.to_i
+    end
+    fresh
+  end
+
+  def cached_list_models(ttl = 60)
+    @cache_mutex.synchronize do
+      if @models_cache && (Time.now.to_i - @models_cache_at) < ttl
+        return @models_cache
+      end
+    end
+    fresh = list_models
+    @cache_mutex.synchronize do
+      @models_cache = fresh
+      @models_cache_at = Time.now.to_i
+    end
+    fresh
+  end
+
+  def cached_ollama_capabilities(base_url, ttl = 60)
+    @cache_mutex.synchronize do
+      if @ollama_caps_cache && (Time.now.to_i - @ollama_caps_cache_at) < ttl
+        return @ollama_caps_cache
+      end
+    end
+
+    caps = fetch_ollama_capabilities(base_url)
+    @cache_mutex.synchronize do
+      @ollama_caps_cache = caps
+      @ollama_caps_cache_at = Time.now.to_i
+    end
+    caps
+  end
+
+  def fetch_ollama_capabilities(base_url)
+    candidates = [base_url.to_s.chomp('/')]
+    begin
+      u = URI(candidates.first)
+      hu = URI(harness_url)
+      if %w[127.0.0.1 localhost].include?(u.host) && hu.host && !%w[127.0.0.1 localhost].include?(hu.host)
+        candidates << "#{u.scheme}://#{hu.host}:#{u.port}"
+      end
+    rescue => _e
+      nil
+    end
+
+    candidates.each do |cand|
+      begin
+        uri = URI("#{cand}/api/tags")
+        http = Net::HTTP.new(uri.host, uri.port)
+        http.use_ssl = (uri.scheme == 'https')
+        http.open_timeout = 1.5
+        http.read_timeout = 2.5
+        res = http.request(Net::HTTP::Get.new(uri.request_uri))
+        next unless res.is_a?(Net::HTTPSuccess)
+
+        data = JSON.parse(res.body)
+        models = data['models']
+        next unless models.is_a?(Array)
+
+        result = {}
+        models.each do |m|
+          name = (m['name'] || m['model']).to_s
+          next if name.empty?
+          result[name] = m['capabilities'] if m['capabilities'].is_a?(Array)
+        end
+        return result
+      rescue => _e
+        next
+      end
+    end
+
+    {}
   end
 
   def provider_statuses
