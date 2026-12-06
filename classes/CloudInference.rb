@@ -506,7 +506,13 @@ class CloudInference
       req['User-Agent'] = '[0] tcpbot / 343-harness-client'
       req['Authorization'] = "Bearer #{harness_token}" if harness_token
       req['X-Harness-Client'] = 'tcpbot'
-      req['X-Harness-User'] = (options[:user] || 'irc').to_s
+      # caller identity for the harness ledger: a real irc nick is
+      # namespaced as irc:<nick> so it can't collide with another
+      # caller's user of the same name. the 'irc' (no-user default)
+      # and 'system' (internal caller) values are sent verbatim.
+      harness_user = (options[:user] || 'irc').to_s
+      harness_user = "irc:#{harness_user}" unless harness_user == 'irc' || harness_user == 'system' || harness_user.start_with?('irc:')
+      req['X-Harness-User'] = harness_user
       req.body = JSON.generate(payload)
 
       res = http.request(req)
