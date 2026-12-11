@@ -23,6 +23,7 @@ class SessionManager
   DEFAULT_SESSION = 'main'
   VALID_THINKING_MODES = %w[off on summary paste].freeze
 
+  # Opens the shared SQLite handle and preloads session-selection maps; histories themselves load lazily per session.
   def initialize
     @mutex = Mutex.new
     @sessions = {} # "#{server}:#{target}:#{name}" => session_hash
@@ -421,11 +422,16 @@ class SessionManager
 
   private
 
+  # Session names become lookup keys and command arguments, so they are forced to a short lowercase slug; empty input means the default session.
+  # @param name [String]
+  # @return [String]
   def sanitize_name(name)
     clean = name.to_s.downcase.strip.gsub(/[^a-z0-9_\-]/, '')
     clean.empty? ? DEFAULT_SESSION : clean[0..31]
   end
 
+  # Caller must hold @mutex. Cache-first, then SQLite, then insert -- so concurrent first messages cannot create duplicate sessions.
+  # @return [Hash] mutable session hash (symbol keys)
   def get_or_create_unlocked(server, target, name)
     key = "#{server}:#{target}:#{name}"
     return @sessions[key] if @sessions[key]
@@ -478,6 +484,7 @@ class SessionManager
     @sessions[key]
   end
 
+  # Restores per-user and per-channel session selections at boot so a restart does not silently drop everyone back to 'main'.
   def preload_maps!
     # Preload user session mappings
     @db.execute("SELECT server, target, nick, session_name FROM ai_user_session_map").each do |row|

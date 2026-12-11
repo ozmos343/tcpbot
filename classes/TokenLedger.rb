@@ -22,26 +22,42 @@ class TokenLedger
     true
   end
 
+  # Rotation is decided inside 343-harness; this always answers the auto-routing sentinel for legacy callers.
+  # @return [Array(String, String)] ['harness', 'auto']
   def next_rotation_provider(current: nil, boost: false)
     ['harness', 'auto']
   end
 
+  # No-op: cooldowns are enforced server-side by 343-harness; kept so legacy call sites need no branching.
   def trigger_cooldown(_provider, _seconds = 3600, reason: nil)
     nil
   end
 
+  # Asks the harness to clear a provider cooldown (quota action 'reset').
+  # @param provider [String] live provider name
+  # @return [Hash, nil] harness response, nil on failure
   def reset_cooldown(provider)
     post_quota_action(provider: provider, action: 'reset')
   end
 
+  # Asks the harness to drain a provider from rotation (quota action 'pause').
+  # @param provider [String]
+  # @return [Hash, nil]
   def pause(provider)
     post_quota_action(provider: provider, action: 'pause')
   end
 
+  # Asks the harness to return a provider to rotation (quota action 'resume').
+  # @param provider [String]
+  # @return [Hash, nil]
   def resume(provider)
     post_quota_action(provider: provider, action: 'resume')
   end
 
+  # @param provider [String]
+  # @param type [String, Symbol] quota kind (e.g. tokens/requests)
+  # @param limit [Integer] 0 means unlimited
+  # @return [Boolean] true only when the harness confirms
   def set_quota(provider, type, limit)
     res = post_quota_action(
       provider: provider,
@@ -94,6 +110,8 @@ class TokenLedger
     end
   end
 
+  # Per-user ranking is not exposed by the harness usage API; returns empty rather than fabricating a leaderboard.
+  # @return [Array] always empty
   def top_users(_limit = 5, _date = nil)
     []
   end
@@ -125,6 +143,9 @@ class TokenLedger
 
   private
 
+  # Authenticated harness GET with short timeouts; failures log and return nil so IRC commands degrade to a message, not an exception.
+  # @param path [String] path + query on the harness base URL
+  # @return [Hash, nil]
   def get_json(path)
     base = CloudInference.instance.harness_url
     tok = CloudInference.instance.harness_token
@@ -146,6 +167,9 @@ class TokenLedger
     nil
   end
 
+  # Authenticated harness POST to /quota/action; same fail-soft contract as {#get_json}.
+  # @param payload [Hash] JSON body
+  # @return [Hash, nil]
   def post_quota_action(payload)
     base = CloudInference.instance.harness_url
     tok = CloudInference.instance.harness_token

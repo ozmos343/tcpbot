@@ -16,6 +16,21 @@ require_relative 'Util'
 # Configuration (ENV or `.env`):
 #   HARNESS_URL       - Base URL of 343-harness (default: http://127.0.0.1:8085)
 #   HARNESS_API_TOKEN - Optional Bearer token for authenticated gateway endpoints
+# Invariant -- never hardcode model names or provider tables here or in plugins.
+# Providers and models are negotiated live from 343-harness (+/health+ and
+# +/v1/models+) at call time, because the harness registry is the single source
+# of truth and a copied list silently goes stale: it would offer models that no
+# longer exist and hide ones that do. Callers validate a model against that
+# live list when it is set (see Ollama#parse_and_validate_model_spec), and
+# thinking/status lines name the model that actually answered, including after
+# harness failover.
+#
+# Invariant -- caller identity is namespaced. {#chat} sends a real IRC nick as
+# +X-Harness-User: irc:<nick>+ so an IRC user can never collide with another
+# caller's same-named user in the harness ledger (an IRC nick "oz" must not
+# merge into a CLI "oz" bucket). The sentinels +irc+ (no user) and +system+
+# (internal caller, e.g. summarization) go verbatim, and an already-prefixed
+# value is not double-prefixed.
 class CloudInference
   include Singleton
 
@@ -33,6 +48,7 @@ class CloudInference
     }
   }.freeze
 
+  # Loads +.env+ (without overriding real ENV) and arms the short-TTL caches; no network I/O at boot, so a down harness cannot block startup.
   def initialize
     load_env
     @cache_mutex = Mutex.new
@@ -44,12 +60,14 @@ class CloudInference
     @ollama_caps_cache_at = 0
   end
 
+  # @return [String] harness base URL from +HARNESS_URL+, trailing slash stripped, defaulting to {DEFAULT_HARNESS_URL}
   def harness_url
     url = ENV['HARNESS_URL'].to_s.strip
     url = DEFAULT_HARNESS_URL if url.empty?
     url.chomp('/')
   end
 
+  # @return [String, nil] bearer token from +HARNESS_API_TOKEN+, or nil when unset/blank (header then omitted)
   def harness_token
     tok = ENV['HARNESS_API_TOKEN'].to_s.strip
     tok.empty? ? nil : tok
@@ -111,6 +129,10 @@ class CloudInference
     []
   end
 
+  # @param provider [String] live provider name, or +'harness'+ for auto-routing
+  # @return [Boolean] false only when the harness is unreachable or the named
+  #   provider is known-unconfigured/out of rotation; unknown names fail open
+  #   here and are rejected earlier by {#normalize_provider}
   def ready?(provider = 'harness')
     h = cached_health
     return false if h.nil?
@@ -328,6 +350,11 @@ class CloudInference
     true
   end
 
+  # Short-TTL memo of {#health}: command bursts (providers/models/setmodel)
+  # would otherwise hammer the harness, but the TTL stays small so readiness
+  # and the negotiated registry never look stale for long.
+  # @param ttl [Numeric] seconds a cached snapshot stays fresh
+  # @return [Hash, nil] last +/health+ payload, nil when unreachable
   def cached_health(ttl = 30)
     @cache_mutex.synchronize do
       if @health_cache && (Time.now.to_i - @health_cache_at) < ttl
@@ -342,6 +369,9 @@ class CloudInference
     fresh
   end
 
+  # TTL memo of {#list_models}; same freshness/rate tradeoff as {#cached_health}.
+  # @param ttl [Numeric] seconds a cached snapshot stays fresh
+  # @return [Array<Hash>] negotiated model entries, empty when unreachable
   def cached_list_models(ttl = 60)
     @cache_mutex.synchronize do
       if @models_cache && (Time.now.to_i - @models_cache_at) < ttl
@@ -356,6 +386,10 @@ class CloudInference
     fresh
   end
 
+  # TTL memo of {#fetch_ollama_capabilities}, keyed implicitly by the single configured Ollama host.
+  # @param base_url [String] Ollama base URL
+  # @param ttl [Numeric] seconds a cached snapshot stays fresh
+  # @return [Hash{String=>Array<String>}] model name => capability list
   def cached_ollama_capabilities(base_url, ttl = 60)
     @cache_mutex.synchronize do
       if @ollama_caps_cache && (Time.now.to_i - @ollama_caps_cache_at) < ttl
@@ -371,6 +405,12 @@ class CloudInference
     caps
   end
 
+  # Reads Ollama +/api/tags+ capabilities directly because the harness model
+  # list may optimistically claim tool support for every local model; tool
+  # schemas must only be offered to models that actually accept them.
+  # @param base_url [String] Ollama base URL (a harness-host fallback is tried
+  #   when Ollama is loopback-configured but the harness is remote)
+  # @return [Hash{String=>Array<String>}] empty on any failure
   def fetch_ollama_capabilities(base_url)
     candidates = [base_url.to_s.chomp('/')]
     begin
@@ -412,6 +452,10 @@ class CloudInference
     {}
   end
 
+  # @return [Array<Hash>] one status row per live harness provider for
+  #   +:ai.providers+; when the harness is down, a single not-ready harness row
+  #   so the command reports the outage instead of an empty list. Keys are
+  #   never exposed -- only +[HARNESS]+ / +[UNCONFIGURED]+ markers.
   def provider_statuses
     h = health
     unless h && h['providers'].is_a?(Array)
@@ -437,6 +481,8 @@ class CloudInference
     end
   end
 
+  # @param key [String, nil]
+  # @return [String] display-safe key fingerprint; full keys never reach IRC
   def mask_key(key)
     return '[NOT SET]' if key.nil? || key.empty?
     return '********' if key.length < 10
@@ -445,9 +491,13 @@ class CloudInference
 
   # Legacy key management stubs (keys are owned by 343-harness providers.toml).
   def get_key(_provider); harness_token; end
+  # Legacy stub kept for plugin compatibility; provider keys are owned by 343-harness, so writes are refused rather than silently stored locally.
   def set_key(_provider, _key); false; end
+  # Legacy stub kept for plugin compatibility; provider keys are owned by 343-harness, so writes are refused rather than silently stored locally.
   def delete_key(_provider); false; end
+  # Legacy stub kept for plugin compatibility; provider keys are owned by 343-harness, so writes are refused rather than silently stored locally.
   def set_cloudflare_account_id(_account_id); false; end
+  # Legacy stub kept for plugin compatibility; provider keys are owned by 343-harness, so writes are refused rather than silently stored locally.
   def get_cloudflare_account_id; nil; end
 
   # Sends a chat completion request to 343-harness (`POST /v1/chat/completions`).
@@ -554,11 +604,20 @@ class CloudInference
     end
   end
 
+  # Rough chars-per-token heuristic for context budgeting only; billing-grade counts come from harness usage metadata.
+  # @param text [String, nil]
+  # @return [Integer] estimated token count
   def estimate_tokens(text)
     return 0 if text.nil? || text.empty?
     (text.length / 3.8).ceil
   end
 
+  # Splits reasoning traces out of a completion so display mode (off/on/
+  # summary/paste) can decide what reaches IRC; handles both a separate
+  # reasoning field and inline +<think>...+ blocks, including unterminated ones.
+  # @param content [String, nil] raw completion text
+  # @param reasoning [String, nil] provider-supplied reasoning, if any
+  # @return [Array(String, String|nil)] [visible content, thought or nil]
   def extract_thinking(content, reasoning = nil)
     clean_content = content ? content.dup : ''
     found_thought = reasoning ? reasoning.to_s.strip : nil

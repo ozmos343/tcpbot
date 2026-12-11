@@ -1,5 +1,13 @@
 #!/usr/bin/env ruby
 
+# Entry point: ./extendobot
+#
+# Boots the hot reloader first (so edits during startup are still caught),
+# then registers every autoconnect server row from SQLite with BotFamily,
+# starts one Cinch connection per server, and blocks in MainLoop.
+# Configuration lives in the database (servers/config/channels tables) and
+# .env (HARNESS_URL / HARNESS_API_TOKEN / OLLAMA_HOST) -- see
+# docs/HOT_RELOAD_AND_OPERATIONS.md. There are no CLI flags.
 require 'cinch'
 require 'emoji'
 require 'emoji/string_ext'

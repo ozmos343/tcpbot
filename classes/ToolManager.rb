@@ -14,6 +14,7 @@ class ToolManager
 
   attr_reader :tools
 
+  # Discovers tools immediately so the first AI turn already has its schema list; a broken tool file logs and is skipped, never fatal.
   def initialize
     @tools = {} # name => instance
     @tools_dir = File.expand_path('../tools', __dir__)

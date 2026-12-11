@@ -3,12 +3,20 @@
 require 'pathname'
 require 'set'
 
+# Shared bot namespace; see classes/Util.rb for the storage and bot-family surfaces that live alongside the reloader.
 module Util
+  # Zero-downtime reload of classes/ and plugins/. Every reload syntax-checks
+  # all target files first and aborts untouched on any error, so a broken edit
+  # never takes the running bot down with it. Reloaded code must therefore be
+  # idempotent: prepend patches, deduplicate Cinch matchers/listeners, and
+  # expect class bodies to run again (see AGENTS.md).
   class HotReloader
+    # @return [HotReloader] process-wide singleton; one watcher/reload pipeline per bot process
     def self.instance
       @@instance ||= new
     end
 
+    # Captures reload roots relative to this file so reloads work from any working directory.
     def initialize
       @base_dir = File.expand_path("..", __dir__)
       @classes_dir = File.join(@base_dir, "classes")
@@ -133,12 +141,14 @@ module Util
 
     private
 
+    # @return [Array<String>] top-level classes/*.rb + plugins/*.rb (disabled/ and wip/ are deliberately excluded)
     def target_files
       classes = Dir.glob(File.join(@classes_dir, "*.rb"))
       plugins = Dir.glob(File.join(@plugins_dir, "*.rb"))
       classes + plugins
     end
 
+    # Baselines mtimes/atimes so only edits after watcher start trigger a reload.
     def snapshot_times
       target_files.each do |file|
         begin
@@ -151,6 +161,7 @@ module Util
       end
     end
 
+    # Debounce step: reloads only after the quiet window elapses and no file was just accessed, so a half-written save is never loaded.
     def check_for_modifications
       now = Time.now.to_f
       detected_now = []

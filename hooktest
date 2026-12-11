@@ -1,5 +1,9 @@
 #!/usr/bin/env rubyrequire 'cinch'
 
+# Standalone Cinch hook demo, not part of the bot: shows pre/post hooks
+# sharing state with the handler via Thread.current. Kept as a reference
+# for the hook contract Hooks::AuthHook relies on. Connects to a public
+# network when run -- do not run it as part of deployment.
 module RandHook
 		  include Cinch::Plugin
 		  def self.generate_random_number(m)

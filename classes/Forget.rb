@@ -1,6 +1,10 @@
 require 'cinch'
 require 'open-uri'
 require_relative '../classes/Util.rb'
+# Plugin (despite living in classes/): +:forget <plug>+ unregisters a loaded
+# plugin from the running bot without deleting its file, so {DynPlug} or a
+# hot reload can bring it back. ACL-gated; see Hooks::ACLHook for why the
+# check is NickServ-account based rather than nick based.
 class Forget
 	include Cinch::Plugin
 	include Hooks::ACLHook
@@ -10,6 +14,9 @@ class Forget
 	@@levelRequired = 10
 	match /forget ([a-zA-Z][a-zA-Z0-9]+)/;
 	
+	# @param m [Cinch::Message]
+	# @param modname [String] plugin class name as loaded from plugins/
+	# @return [void]
 	def execute(m, modname) 
 		aclcheck(m)
 		if(!aclcheck(m)) 

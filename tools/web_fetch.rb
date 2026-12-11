@@ -6,6 +6,7 @@ require 'nokogiri'
 require 'json'
 require_relative '../classes/BaseTool'
 
+# AI tool namespace; ToolManager discovers BaseTool subclasses from this directory at boot.
 module Tools
   # WebFetchTool
   #
@@ -28,16 +29,22 @@ module Tools
       /\A169\.254\./ # link-local / cloud metadata
     ].freeze
 
+    # Tool identifier the model calls; must stay stable, sessions may reference it in history.
+    # @return [String]
     def self.name
       'web_fetch'
     end
 
+    # Model-facing description: this text is prompt surface, written for the model, not for humans.
+    # @return [String]
     def self.description
       'Makes HTTP/HTTPS web requests and interprets web content. ' \
       'Use this to fetch web pages, read documentation, inspect live APIs, ' \
       'and parse online articles or text data.'
     end
 
+    # JSON Schema for arguments; capability-gated upstream -- only sent to models whose live capabilities include tool calling.
+    # @return [Hash]
     def self.parameters
       {
         type: 'object',
@@ -65,6 +72,10 @@ module Tools
       }
     end
 
+    # SSRF gate runs before any request: private/loopback/link-local hosts are refused, and redirects are re-checked in {#fetch_url} so a public URL cannot bounce into the LAN.
+    # @param args [Hash] 'url' required; 'format', 'method', 'body' optional
+    # @param context [Hash] caller context
+    # @return [String] interpreted content or [Error: ...] text for the model
     def execute(args, context = {})
       raw_url = (args['url'] || args[:url]).to_s.strip
       format = (args['format'] || args[:format] || 'text').to_s.downcase.strip
@@ -87,6 +98,7 @@ module Tools
 
     private
 
+    # Bounded fetch: redirect cap, per-hop SSRF re-check, byte cap, fixed timeout. Failures return text, never raise into the tool loop.
     def fetch_url(uri, method: 'GET', body: nil, format: 'text', redirects_left: MAX_REDIRECTS)
       return "[Error: Too many redirects]" if redirects_left < 0
 
@@ -129,6 +141,7 @@ module Tools
       "[Fetch error for #{uri}: #{e.class}: #{e.message}]"
     end
 
+    # Reduces HTML/JSON/text to a model-sized preview (scripts/nav stripped, length capped) so one fetch cannot blow the context window.
     def interpret_content(uri, status_code, content_type, raw_body, format)
       header = "[HTTP #{status_code}] #{uri} (#{content_type})"
 

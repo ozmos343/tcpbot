@@ -1,11 +1,15 @@
 require 'cinch'
 require_relative 'Util.rb'
 
+# Pre-command authentication hooks shared by plugins. Identity here is the NickServ account, never the bare nick: nicks are claimable, accounts are not.
 module Hooks
+  # Records NickServ identification in thread-local storage for the handler that follows (Cinch hooks run on the handler thread).
   module AuthHook
     include Cinch::Plugin
     hook :pre, { method: :is_authed }
 
+    # @param m [Cinch::Message]
+    # @return [Boolean] true when the sender is NickServ-identified; also sets +Thread.current[:authpass]+
     def is_authed(m)
       return false unless m.user
 
@@ -26,10 +30,18 @@ module Hooks
     end
   end
 
+  # ACL gate mixed into plugins. A sender who is not NickServ-identified is
+  # rejected outright (spoofing prevention), then the highest matching ACL row
+  # across account/nick and canonical server keys wins, because historical rows
+  # were written under several server-key spellings.
   module ACLHook
     include Cinch::Plugin
     @@levelRequired = 0
 
+    # @param m [Cinch::Message]
+    # @param required_level [Integer, nil] explicit floor; nil falls back to the
+    #   including plugin's +@@levelRequired+ (0 = public)
+    # @return [Boolean] also records +Thread.current[:aclpass]+ and +[:result]+
     def aclcheck(m, required_level = nil)
       return false unless m.user
 

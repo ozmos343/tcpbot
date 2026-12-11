@@ -1,5 +1,12 @@
+# Global Integer monkey-patch adding duration/size literals (+5.minutes+,
+# +2.kilobytes+). Load-order sensitive: the accumulator below runs at require
+# time, so this file must load once, early (Util requires it). Prefer explicit
+# arithmetic in new code; this exists for legacy plugin ergonomics.
 class Integer
     @accumulator = 1
+  # Cumulative multiplier builder used only while defining the unit methods below; not a public API.
+  # @param arg [Numeric] factor relative to the previous unit
+  # @return [Numeric] running product
   def self._(arg)
     @accumulator ||= 1
     

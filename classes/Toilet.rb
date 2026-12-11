@@ -1,14 +1,17 @@
 # encoding: utf-8
 module Util
+  # Pure-Ruby FIGlet/TOIlet renderer: parses .flf/.tlf fonts and composes banners with spec kerning/smushing, emitting IRC colour codes instead of shelling out to toilet/figlet binaries.
   class Toilet
     # IRC color palettes for toilet filters
     RAINBOW_COLORS = %w[04 07 08 09 11 12 06].freeze # red, orange, yellow, green, cyan, blue, purple
     METAL_COLORS   = %w[14 15 11 10 12 11 15 14].freeze # dark-gray, light-gray, cyan, teal, blue, cyan...
 
+    # Parsed FIGlet/TOIlet font: header metrics plus per-codepoint glyph matrices.
     class Font
       attr_reader :name, :hardblank, :height, :baseline, :max_length,
                   :old_layout, :comment_lines, :print_direction, :full_layout, :chars
 
+      # @param file_path [String] .flf/.tlf font file; parsed eagerly, raises on a bad header
       def initialize(file_path)
         @file_path = file_path
         @name = File.basename(file_path).sub(/\.(tlf|flf)$/i, '')
@@ -16,6 +19,7 @@ module Util
         load_font!
       end
 
+      # Parses header, the ASCII 32..126 glyph block, and any code-tagged extended glyphs; endmark handling follows the FIGlet spec.
       def load_font!
         raw = File.binread(@file_path)
         lines = raw.encode('UTF-8', 'binary', invalid: :replace, undef: :replace, replace: '').lines
@@ -104,6 +108,8 @@ module Util
         end
       end
 
+      # @param char [String] single character
+      # @return [Array<String>] glyph rows, falling back to uppercase then space so rendering never raises on odd input
       def get_char(char)
         cp = char.ord
         matrix = @chars[cp] || @chars[char.upcase.ord] || @chars[32]
@@ -111,12 +117,14 @@ module Util
       end
     end
 
+    # @param fonts_dir [String, nil] font directory; defaults to etc/fonts with /usr/share/figlet as fallback
     def initialize(fonts_dir = nil)
       @fonts_dir = fonts_dir || File.expand_path("../etc/fonts", __dir__)
       @fallback_dir = "/usr/share/figlet"
       @font_cache = {}
     end
 
+    # @return [Array<String>] sorted unique font names across the bundled and system font dirs
     def available_fonts
       dirs = [@fonts_dir, @fallback_dir].select { |d| d && Dir.exist?(d) }
       found = []
@@ -128,6 +136,9 @@ module Util
       found.uniq.sort
     end
 
+    # Case-insensitive font lookup, .tlf preferred over .flf.
+    # @param font_name [String] with or without extension
+    # @return [String, nil] path or nil
     def find_font_file(font_name)
       clean = font_name.to_s.strip.sub(/\.(tlf|flf)$/i, '')
       dirs = [@fonts_dir, @fallback_dir].select { |d| d && Dir.exist?(d) }
@@ -142,11 +153,15 @@ module Util
       nil
     end
 
+    # @return [String] a random available font, or 'standard' when none are installed
     def random_font_name
       fonts = available_fonts
       fonts.empty? ? 'standard' : fonts.sample
     end
 
+    # Cached font loader; 'random'/'rnd' roll a font, unknown names degrade to standard/slant/ascii9 rather than failing the command.
+    # @param font_name [String]
+    # @return [Font]
     def get_font(font_name = 'standard')
       font_name = 'standard' if font_name.nil? || font_name.strip.empty?
       font_name = random_font_name if font_name.to_s.downcase == 'random' || font_name.to_s.downcase == 'rnd'
@@ -383,6 +398,10 @@ module Util
       merged
     end
 
+    # Column-rotated mIRC colouring (colour shifts every two columns) with a reset at each line end so colour cannot bleed into following chat.
+    # @param rows [Array<String>]
+    # @param palette [Array<String>] mIRC colour codes
+    # @return [Array<String>]
     def apply_irc_palette(rows, palette)
       max_w = rows.map(&:length).max || 0
       return rows if max_w == 0

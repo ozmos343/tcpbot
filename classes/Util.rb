@@ -11,22 +11,35 @@ require_relative 'Hooks.rb'
 require_relative 'Meta.rb'
 require_relative 'HotReloader.rb'
 
+# Core namespace: SQLite storage with a Mongo-shaped collection API, the bot
+# family that owns one Cinch connection per server, paste/throttle helpers,
+# and the plugin/ACL mixin surfaces. Row hashes are string-keyed end to end
+# (SQLite results_as_hash); read row['level'], never row[:level] -- see
+# AGENTS.md. {IndifferentRow} exists only to forgive legacy symbol access.
 module Util
   # Row wrapper allowing indifferent access (:key or 'key')
   class IndifferentRow < Hash
+    # @param hash [Hash] row with string or symbol keys; stored string-keyed
     def initialize(hash = {})
       super()
       hash.each { |k, v| self[k.to_s] = v }
     end
 
+    # @param key [String, Symbol]
+    # @return [Object, nil]
     def [](key)
       super(key.to_s)
     end
 
+    # @param key [String, Symbol]
+    # @param val [Object]
+    # @return [Object] val
     def []=(key, val)
       super(key.to_s, val)
     end
 
+    # @param key [String, Symbol]
+    # @return [Boolean]
     def key?(key)
       super(key.to_s)
     end
@@ -36,22 +49,32 @@ module Util
   class SQLiteCursor
     include Enumerable
 
+    # @param rows [Array<Hash>] full result set; limit/skip/sort apply in memory, matching the old Mongo cursor contract plugins were written against
     def initialize(rows = [])
       @rows = rows.map { |r| IndifferentRow.new(r) }
       @limit = nil
       @skip = 0
     end
 
+    # Chainable; non-positive values are ignored rather than emptying the cursor.
+    # @param n [Integer]
+    # @return [SQLiteCursor] self
     def limit(n)
       @limit = n.to_i if n && n.to_i > 0
       self
     end
 
+    # Chainable.
+    # @param n [Integer] rows to drop before limit applies
+    # @return [SQLiteCursor] self
     def skip(n)
       @skip = n.to_i if n && n.to_i >= 0
       self
     end
 
+    # Single-key sort, Mongo-style direction (1 asc, -1 desc); incomparable values sort as equal instead of raising.
+    # @param sort_spec [Hash] {field => 1|-1}
+    # @return [SQLiteCursor] self
     def sort(sort_spec)
       # sort_spec can be {"time" => -1} or {:time => 1}
       key, dir = sort_spec.first
@@ -65,6 +88,7 @@ module Util
       self
     end
 
+    # @return [Array<IndifferentRow>] rows after skip/limit; the single funnel every accessor below reads through
     def results
       res = @rows
       res = res.drop(@skip) if @skip > 0
@@ -72,30 +96,40 @@ module Util
       res
     end
 
+    # Yields {#results} in order; makes the cursor Enumerable.
+    # @yieldparam row [IndifferentRow]
+    # @return [Array<IndifferentRow>]
     def each(&block)
       results.each(&block)
     end
 
+    # @return [Array<IndifferentRow>] materialized {#results}
     def to_a
       results
     end
 
+    # @return [Integer] size of {#results} (after skip/limit), not the table size
     def count
       results.length
     end
 
+    # @return [Boolean] whether {#results} is empty
     def empty?
       results.empty?
     end
 
+    # @param idx [Integer]
+    # @return [IndifferentRow, nil] row at idx within {#results}
     def [](idx)
       results[idx]
     end
 
+    # @return [IndifferentRow, nil] first of {#results} -- note this re-derives results each call, it does not consume the cursor
     def shift
       results.shift
     end
 
+    # @return [IndifferentRow, nil] first of {#results}
     def first
       results.first
     end
@@ -105,11 +139,19 @@ module Util
   class SQLiteCollection
     attr_reader :table_name
 
+    # @param db [SQLite3::Database] shared handle (results_as_hash)
+    # @param table_name [String, Symbol] backing table; interpolated into SQL, so it must only ever come from code, never chat input
     def initialize(db, table_name)
       @db = db
       @table_name = table_name.to_s
     end
 
+    # Mongo-shaped find: equality and nil filters become bound SQL parameters,
+    # Regexp filters run in memory (SQLite has no portable regex), booleans map
+    # to 1/0. Query errors log and return an empty cursor -- a missing table must
+    # not crash a plugin handler.
+    # @param filter [Hash] field => value/Regexp/nil
+    # @return [SQLiteCursor]
     def find(filter = {})
       filter = {} if filter.nil?
       sql = "SELECT * FROM #{@table_name}"
@@ -164,10 +206,16 @@ module Util
       SQLiteCursor.new(rows)
     end
 
+    # Mongo-name alias of {#insert}.
+    # @param doc [Hash]
+    # @return [Boolean]
     def insert_one(doc)
       insert(doc)
     end
 
+    # INSERT OR REPLACE with bound values; keys become column names, so doc keys must be code-controlled. Markov tails arrays are JSON-packed.
+    # @param doc [Hash]
+    # @return [Boolean] false (logged) on SQL error
     def insert(doc)
       doc = doc.transform_keys(&:to_s)
       # Special handling for markov tails if array
@@ -194,6 +242,11 @@ module Util
       end
     end
 
+    # Supports $set-style updates and the markov_ngrams $push upsert; plain hashes are treated as $set fields.
+    # @param filter [Hash] equality match
+    # @param update [Hash]
+    # @param options [Hash] upsert: true inserts filter+fields when nothing matched
+    # @return [Boolean]
     def update_one(filter, update, options = {})
       filter = filter.transform_keys(&:to_s)
       upsert = options[:upsert] || options['upsert']
@@ -239,10 +292,16 @@ module Util
       true
     end
 
+    # @param filter [Hash]
+    # @return [Integer] rows deleted (at most 1)
     def delete_one(filter = {})
       delete_many(filter, limit_one: true)
     end
 
+    # Empty filter deletes the whole table -- callers must mean it. Regexp filters resolve matching ids first.
+    # @param filter [Hash]
+    # @param limit_one [Boolean]
+    # @return [Integer] rows deleted
     def delete_many(filter = {}, limit_one: false)
       filter = filter.transform_keys(&:to_s)
       if filter.empty?
@@ -279,24 +338,29 @@ module Util
       @db.changes
     end
 
+    # @return [Integer] whole-table row count
     def count
       row = @db.get_first_row("SELECT COUNT(*) AS cnt FROM #{@table_name}")
       row ? row['cnt'].to_i : 0
     end
   end
 
+  # Process-wide bot state: the SQLite handle, schema bootstrap, excuse/success flavour pools, server registry lookups. One instance (see .instance) shared by every plugin and bot connection.
   class Util
     attr_reader :db
 
+    # @return [Pastebinrb::Pastebin, nil] legacy pastebin client, nil when unavailable; {PasteMaker} is the supported overflow path
     def self.pb
       @pb ||= Pastebinrb::Pastebin.new 'ce1ac130ad6810a535f893df0647b6c9' rescue nil
       @pb
     end
 
+    # @return [Util] singleton; plugins must not open their own database handles
     def self.instance
       @@instance ||= new
     end
 
+    # Opens etc/extendobot.sqlite3 in WAL mode with a busy timeout (many plugin threads, one file), bootstraps schema, warms flavour pools.
     def initialize
       @@excuses = []
       @@success = []
@@ -311,6 +375,7 @@ module Util
       rebuildSuccess
     end
 
+    # Idempotent CREATE TABLE IF NOT EXISTS bootstrap plus flavour seeding; safe on every boot and reload, never migrates or drops.
     def init_schema
       @db.execute_batch <<-SQL
         CREATE TABLE IF NOT EXISTS servers (
@@ -508,12 +573,16 @@ module Util
 
     ERR_CODES = %w[ENOENT ECONNREFUSED EAGAIN EPIPE EACCES ETIMEDOUT ENOMEM EINVAL EPERM EIO EBADF EBUSY].freeze
 
+    # @param ctx [Cinch::Message, Hash, nil] template context ({nick}, {channel}, ...); pass the message so flavour expands against the real sender
+    # @return [String]
     def getExcuse(ctx = nil)
       rebuildExcuses if @@excuses.empty?
       raw = @@excuses.sample || "an unknown cosmic mystery occurred"
       expand_flavor_vars(raw, ctx)
     end
 
+    # @param ctx [Cinch::Message, Hash, nil] see {#getExcuse}
+    # @return [String]
     def getSuccess(ctx = nil)
       rebuildSuccess if @@success.empty?
       raw = @@success.sample || "operation succeeded!"
@@ -586,6 +655,8 @@ module Util
       end
     end
 
+    # @param exc [String] template, may contain {vars}
+    # @return [Integer] 1 stored, 0 on error
     def addExcuse(exc)
       res = @db.execute("INSERT OR IGNORE INTO excuses (string) VALUES (?)", exc)
       rebuildExcuses
@@ -594,6 +665,8 @@ module Util
       0
     end
 
+    # @param suc [String] template, may contain {vars}
+    # @return [Integer] 1 stored, 0 on error
     def addSuccess(suc)
       res = @db.execute("INSERT OR IGNORE INTO success (string) VALUES (?)", suc)
       rebuildSuccess
@@ -602,23 +675,32 @@ module Util
       0
     end
 
+    # Reloads the in-memory success pool from SQLite; class-level so every plugin sees the same pool.
     def rebuildSuccess
       @@success = @db.execute("SELECT string FROM success").map { |r| r['string'] }
     end
 
+    # Reloads the in-memory excuse pool from SQLite; class-level so every plugin sees the same pool.
     def rebuildExcuses
       @@excuses = @db.execute("SELECT string FROM excuses").map { |r| r['string'] }
     end
 
+    # Persists a channel as autojoin for the next connect.
+    # @param server [String, Cinch::Bot] server name or bot (normalized via {#hton})
+    # @param chan [String] channel name
     def addautojoin(server, chan)
       server = hton(server) unless server.is_a?(String)
       @db.execute("INSERT OR REPLACE INTO channels (server, channel, autojoin) VALUES (?, ?, 1)", [server, chan])
     end
 
+    # @return [Array<Hash>] string-keyed server rows; entry point decides autoconnect per row
     def getServers
       @db.execute("SELECT * FROM servers")
     end
 
+    # Canonicalizes the many spellings of a server (bot object, host, host:port, name) to the servers-table name used as the key in config/ACL/session rows. Getting this wrong forks per-server state.
+    # @param host [String, Cinch::Bot]
+    # @return [String] canonical name, or the input when unknown
     def hton(host)
       if !host.is_a?(String)
         host = "#{host.config.server}:#{host.config.port}"
@@ -628,75 +710,102 @@ module Util
       row ? row['name'] : host
     end
 
+    # Blocks the main thread by joining worker threads; the entry point's last call.
     def MainLoop
       Thread.list.reject { |t| t == Thread.current }.each(&:join)
     end
   end
 
+  # Registry of per-server {Bot} connections and their threads. Class-level storage so plugins can reach the bot for their server during hot reloads.
   class BotFamily
     @@family ||= {}
     @@workers ||= {}
 
+    # @return [BotFamily] singleton registry
     def self.instance
       @@instance ||= new
     end
 
+    # Initializes the shared family/worker maps if a reload has not already.
     def initialize
       @@family ||= {}
       @@workers ||= {}
     end
 
+    # @param name [String] canonical server name (see Util#hton)
+    # @return [Bot, nil]
     def get(name)
       @@family[name]
     end
 
+    # @return [Array<Bot>] every registered connection, started or not
     def all
       @@family.values
     end
 
+    # @return [Array<String>] registered server names
     def names
       @@family.keys
     end
 
+    # Class-level convenience for the entry point.
+    # @param opts [Hash] string-keyed server row
+    # @return [Bot]
     def self.add(opts)
       instance.add(opts)
     end
 
+    # Registers (does not start) a connection for a server row.
+    # @param opts [Hash] string-keyed server row: name/host/port/ssl/autoconnect
+    # @return [Bot]
     def add(opts)
       host = opts['host']
       name = opts['name']
       @@family[name] = Bot.new(opts)
     end
 
+    # Registers and starts a connection in one call.
+    # @param opts [Hash] server row
+    # @return [Thread] the connection thread
     def spawn(opts)
       add(opts)
       start(opts['name'])
     end
 
+    # Starts a connection on its own thread; repeat starts reuse the live thread.
+    # @param name [String]
+    # @return [Thread]
     def start(name)
       @@workers[name] ||= Thread.new(@@family[name]) do |bot|
         bot.start
       end
     end
 
+    # Starts every registered connection (entry-point boot path).
     def startAll
       @@family.each_key { |name| start(name) }
     end
 
+    # Kills the connection thread and stops the bot; the registration remains for a later start.
+    # @param name [String]
     def stop(name)
       @@workers[name]&.kill
       @@workers[name] = nil
       @@family[name]&.stop
     end
 
+    # Stops every registered connection.
     def stopAll
       @@workers.each_key { |name| stop(name) }
     end
   end
 
+  # One Cinch connection: configures server/nick/SASL/autojoin from SQLite, loads every top-level plugins/*.rb, and owns plugin hot-reload for this connection.
   class Bot
     attr_accessor :bot
 
+    # Builds (does not connect) the Cinch bot. Nick, password, and autojoin channels come from the config/channels tables keyed by canonical server name; a plugin that fails to load logs and is skipped so one bad plugin cannot block connect.
+    # @param opts [Hash] string-keyed server row
     def initialize(opts)
       host = opts['host']
       serv_name = opts['name']
@@ -793,14 +902,17 @@ module Util
       end
     end
 
+    # Connects and blocks; run on a BotFamily worker thread.
     def start
       @bot.start
     end
 
+    # Disconnects this connection.
     def stop
       @bot.stop
     end
 
+    # Re-registers all plugins on the live connection. Old matchers/listeners are cleared before re-loading each file, otherwise Cinch would dispatch every command once per reload generation.
     def reload_plugins
       puts "[Bot] Hot-reloading plugins on #{@bot.config.server}..."
       # Unregister existing plugin instances
@@ -834,7 +946,12 @@ module Util
     end
   end
 
+  # Overflow path for output too long for IRC: tries dpaste, then ix.io, so a paste outage degrades to nil (caller truncates) instead of an exception in a handler.
   module PasteMaker
+    # @param post [String] body
+    # @param title [String, nil] prepended to the body when present
+    # @param language [String, nil] accepted for caller compatibility, currently unused
+    # @return [String, nil] paste URL or nil when every service failed
     def paste(post, title = nil, language = nil)
       title ||= ""
       content = title.empty? ? post : "#{title}\n\n#{post}"
@@ -867,6 +984,7 @@ module Util
     end
   end
 
+  # Per-server, per-command-tag flood settings persisted in the config table, with a 'default' tag as fallback. This is what keeps art/banner output inside IRC flood limits; see docs/FLOOD_AND_THROTTLING.md.
   module ThrottleManager
     DEFAULTS = {
       group_size: 4,
@@ -875,6 +993,9 @@ module Util
       enabled: true
     }.freeze
 
+    # @param server [String] canonical server name
+    # @param target [String] command tag (e.g. 'art') or 'default'
+    # @return [Hash] {target:, enabled:, group_size:, line_delay:, group_delay:} with floors applied
     def self.get(server, target = 'default')
       target = target.to_s.downcase.strip
       conf = Util.instance.getCollection("extendobot", "config")
@@ -897,6 +1018,11 @@ module Util
       }
     end
 
+    # Persists one throttle setting; takes effect on the next send, no reload needed.
+    # @param server [String]
+    # @param target [String] command tag
+    # @param key [String] enabled/group_size/line_delay/group_delay
+    # @param val [Object] stored as string
     def self.set(server, target, key, val)
       target = target.to_s.downcase.strip
       key = key.to_s.downcase.strip
@@ -911,9 +1037,11 @@ module Util
     end
   end
 
+  # Mixin surface every plugin gets: the shared @@commands help registry and flood-safe multi-line sending. The registry is class-level on purpose -- :help reads one global index across all plugins.
   module PluginHelper
     @@commands ||= {}
 
+    # @return [Array<String>] registered command names across all plugins
     def commands
       @@commands.keys
     end
@@ -963,7 +1091,11 @@ module Util
     end
   end
 
+  # Replying ACL administration helpers backing the ACL plugin; levels are per canonical server and keyed by NickServ account name (see Hooks::ACLHook).
   module ACLHelper
+    # @param m [Cinch::Message] supplies the server context
+    # @param user [String] account/nick as stored
+    # @return [Integer, String] stored level, 0 when no row exists
     def get_acl(m, user)
       users = Util.instance.getCollection("acl", "users")
       name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
@@ -971,6 +1103,10 @@ module Util
       res ? res['level'] : 0
     end
 
+    # Updates an existing ACL row and replies; refuses to create one implicitly (use {#add_acl}).
+    # @param m [Cinch::Message]
+    # @param user [String]
+    # @param level [Integer]
     def set_acl(m, user, level)
       users = Util.instance.getCollection("acl", "users")
       name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
@@ -988,6 +1124,10 @@ module Util
       m.reply(response)
     end
 
+    # Creates an ACL row and replies; refuses duplicates so a typo cannot silently overwrite a level.
+    # @param m [Cinch::Message]
+    # @param user [String]
+    # @param level [Integer]
     def add_acl(m, user, level)
       users = Util.instance.getCollection("acl", "users")
       name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
@@ -1005,6 +1145,9 @@ module Util
       m.reply(response)
     end
 
+    # Deletes an ACL row and replies with the outcome.
+    # @param m [Cinch::Message]
+    # @param user [String]
     def rm_acl(m, user)
       users = Util.instance.getCollection("acl", "users")
       name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
@@ -1022,6 +1165,8 @@ module Util
       m.reply(response)
     end
 
+    # Replies one line per ACL row for this server.
+    # @param m [Cinch::Message]
     def list_acl(m)
       users = Util.instance.getCollection("acl", "users")
       name = Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}")
