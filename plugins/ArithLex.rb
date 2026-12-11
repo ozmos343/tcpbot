@@ -35,11 +35,13 @@ class ArithLex < PluginBase
 
   listen_to :channel, method: :on_channel_message
 
+  # Ensures the lexicon table exists before any listener fires.
   def initialize(*args)
     super
     init_db!
   end
 
+  # Training listener: command lines and ANSI art are excluded so the lexicon learns chat, not bot output; both channel and global scopes train from each message.
   def on_channel_message(m)
     return if m.message.nil?
     msg = m.message.strip
@@ -59,6 +61,7 @@ class ArithLex < PluginBase
     end
   end
 
+  # Command handler; see the cmd registration above for syntax. Empty channel lexicon falls back to the global model instead of erroring.
   def decode_cmd(m, num_str, force_global: false)
     x = parse_unit_number(num_str)
     unless x
@@ -91,10 +94,12 @@ class ArithLex < PluginBase
     end
   end
 
+  # Global-scope variant of {#decode_cmd}.
   def decode_global_cmd(m, num_str)
     decode_cmd(m, num_str, force_global: true)
   end
 
+  # Command handler; inverse of {#decode_cmd} over the same intervals, so encode/decode round-trip only while the lexicon is unchanged.
   def encode_cmd(m, text, force_global: false)
     tokens = normalize_tokens(text)
     if tokens.empty?
@@ -131,10 +136,12 @@ class ArithLex < PluginBase
     end
   end
 
+  # Global-scope variant of {#encode_cmd}.
   def encode_global_cmd(m, text)
     encode_cmd(m, text, force_global: true)
   end
 
+  # Command handler reporting lexicon size for the resolved scope.
   def stats_cmd(m, force_global: false)
     scope = lex_scope(m, force_global: force_global)
     docs = db("arith_lex").find({ "scope" => scope }).to_a
@@ -156,20 +163,24 @@ class ArithLex < PluginBase
     m.reply("#{m.user.nick}: scope=#{scope} | messages=#{n_msgs} | transitions=#{n_edges}#{extra}")
   end
 
+  # Global-scope variant of {#stats_cmd}.
   def stats_global_cmd(m)
     stats_cmd(m, force_global: true)
   end
 
+  # Mod-only command handler; wipes one scope's counts, other scopes keep theirs.
   def clear_cmd(m, force_global: false)
     scope = lex_scope(m, force_global: force_global)
     db("arith_lex").delete_many({ "scope" => scope })
     m.reply("#{m.user.nick}: cleared arith lexicon for #{scope}")
   end
 
+  # Global-scope variant of {#clear_cmd}.
   def clear_global_cmd(m)
     clear_cmd(m, force_global: true)
   end
 
+  # Mod-only command handler training from stored logs with ANSI/noise filtering; runs async so a long backtrain cannot stall the bot.
   def backtrain_cmd(m, limit_str = nil, force_global: false)
     limit = limit_str ? limit_str.to_i : nil
     server = server_id(m)
@@ -332,12 +343,14 @@ class ArithLex < PluginBase
     end
   end
 
+  # Global-scope variant of {#backtrain_cmd}.
   def backtrain_global_cmd(m, limit_str = nil)
     backtrain_cmd(m, limit_str, force_global: true)
   end
 
   private
 
+  # Idempotent lexicon schema bootstrap; failure logs instead of blocking plugin load.
   def init_db!
     db_raw = Util::Util.instance.instance_variable_get(:@db)
     return unless db_raw
@@ -359,20 +372,25 @@ class ArithLex < PluginBase
     puts "[ArithLex] Database schema init error: #{e.message}"
   end
 
+  # Scope key is server:channel; PMs and forced-global use server:global, which is what makes global decoding work from private messages.
   def lex_scope(m, force_global: false)
     return global_scope(m) if force_global || m.channel.nil?
     chan = target_name(m) || "global"
     "#{server_id(m)}:#{chan}"
   end
 
+  # @return [String] server-wide scope key
   def global_scope(m)
     "#{server_id(m)}:global"
   end
 
+  # The alphabet is deliberately tiny (lowercase letters, digits, space): every extra symbol widens intervals and lengthens encodings.
   def normalize_tokens(str)
     str.downcase.gsub(/[^a-z0-9 ]/, "").squeeze(" ").strip.chars
   end
 
+  # Accepts fractions, decimals in [0,1), and bare integers read as 0.<digits> (42 => 0.42) so short codes stay typeable in chat.
+  # @return [Rational, nil] exact rational -- float error would drift interval boundaries
   def parse_unit_number(raw)
     s = raw.to_s.strip
     return nil if s.empty?
@@ -399,6 +417,8 @@ class ArithLex < PluginBase
     nil
   end
 
+  # Exact decimal rendering of a Rational without float rounding.
+  # @return [String]
   def rational_to_decimal_str(rat, precision = 20)
     return "0.0" if rat.nil? || rat.zero?
     scaled = (rat.numerator * (10**precision)) / rat.denominator
@@ -407,6 +427,7 @@ class ArithLex < PluginBase
     res.end_with?(".") ? "#{res}0" : res
   end
 
+  # Aggregates transitions in memory, then persists all scopes in one transaction so channel/global counts can never half-update.
   def record_sequence(scopes, chars)
     target_scopes = Array(scopes).uniq
     return if target_scopes.empty?
@@ -457,6 +478,7 @@ class ArithLex < PluginBase
     puts "[ArithLex] record_sequence error: #{e.message}"
   end
 
+  # @return [Hash] {by_prev:, unigrams:, vocab:} snapshot; decoding reads a snapshot so concurrent training cannot shift intervals mid-decode
   def load_model(scope)
     edges = db("arith_lex").find({ "scope" => scope, "kind" => "edge" }).to_a
     by_prev = Hash.new { |h, k| h[k] = {} }
@@ -481,6 +503,8 @@ class ArithLex < PluginBase
     }
   end
 
+  # Smoothed interval partition: bigram probability blended with unigram probability (SMOOTH_ALPHA) so unseen transitions keep a non-zero slice and any text remains encodable.
+  # @return [Array<Array(String, Rational, Rational)>] [symbol, low, high] slices tiling [low, high)
   def step_intervals(model, prev_key, low, high)
     vocab = model[:vocab]
     uni   = model[:unigrams]
@@ -510,6 +534,8 @@ class ArithLex < PluginBase
     end
   end
 
+  # Walks intervals by exact Rational comparison; the repetition guard breaks absorbing cycles a sparse lexicon can create.
+  # @return [String] decoded text
   def decode_from_model(model, x, max_len: 64)
     return "" if model[:vocab].length <= 1
 
@@ -537,6 +563,9 @@ class ArithLex < PluginBase
     out
   end
 
+  # Narrows to the midpoint of the final interval -- the value most robust to small lexicon drift when later decoded.
+  # @return [Rational] in [0, 1)
+  # @raise [ArgumentError] on a symbol outside the model alphabet
   def encode_with_model(model, tokens)
     low = Rational(0, 1)
     high = Rational(1, 1)

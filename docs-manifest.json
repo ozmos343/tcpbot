@@ -1,0 +1,184 @@
+{
+  "project": "tcpbot ([0] / extendobot)",
+  "generated_for": "docs.casuconsulto.click operators manual ingestion; prose stays in the files below, this manifest only indexes it",
+  "prose": {
+    "readme": "README.md",
+    "index": "index.md",
+    "complex_manifest": "manifest.md",
+    "agent_rules": "AGENTS.md",
+    "docs_index": "docs/README.md",
+    "guides": [
+      "docs/PLUGIN_DEVELOPMENT.md",
+      "docs/ARCHITECTURE_INVENTORY.md",
+      "docs/DATABASE_AND_STORAGE.md",
+      "docs/AI_AND_OLLAMA.md",
+      "docs/AUTH_AND_SECURITY.md",
+      "docs/FLOOD_AND_THROTTLING.md",
+      "docs/HOT_RELOAD_AND_OPERATIONS.md"
+    ],
+    "api_reference": [
+      "docs/api/CORE_API.md",
+      "docs/api/PLUGINS_API.md"
+    ],
+    "specs": [
+      "etc/MARKUS_SYSTEM_SPEC.md",
+      "etc/MARKUS_SYSTEM_SPEC_DISTILLED.md"
+    ],
+    "todo": "TODO.md"
+  },
+  "yard": {
+    "config": ".yardopts",
+    "title": "[0] Bot - Code & API Documentation",
+    "markup": "markdown",
+    "readme": "README.md",
+    "output_dir": "doc",
+    "source_globs": [
+      "classes/*.rb",
+      "plugins/*.rb"
+    ],
+    "extra_files": [
+      "docs/PLUGIN_DEVELOPMENT.md",
+      "docs/ARCHITECTURE_INVENTORY.md",
+      "docs/DATABASE_AND_STORAGE.md",
+      "docs/AI_AND_OLLAMA.md",
+      "docs/AUTH_AND_SECURITY.md",
+      "docs/FLOOD_AND_THROTTLING.md",
+      "docs/HOT_RELOAD_AND_OPERATIONS.md",
+      "docs/api/CORE_API.md",
+      "docs/api/PLUGINS_API.md"
+    ],
+    "build": "bundle exec rake docs:build",
+    "serve": "bundle exec rake docs:serve",
+    "notes": [
+      "docs/api/CORE_API.md and docs/api/PLUGINS_API.md referenced by .yardopts both exist",
+      "tools/*.rb, extendobot, and hooktest carry YARD comments but are not in .yardopts source globs; adding them is a config change left for a separate decision"
+    ]
+  },
+  "surfaces": {
+    "entry_points": [
+      "extendobot",
+      "hooktest"
+    ],
+    "core_classes": [
+      "classes/AnsiFilter.rb",
+      "classes/BaseTool.rb",
+      "classes/CinchPatch.rb",
+      "classes/CloudInference.rb",
+      "classes/Forget.rb",
+      "classes/Hooks.rb",
+      "classes/HotReloader.rb",
+      "classes/Markov.rb",
+      "classes/Meta.rb",
+      "classes/PluginBase.rb",
+      "classes/Sandbox.rb",
+      "classes/SessionManager.rb",
+      "classes/Toilet.rb",
+      "classes/TokenLedger.rb",
+      "classes/ToolManager.rb",
+      "classes/Util.rb"
+    ],
+    "plugins": [
+      "plugins/ACL.rb",
+      "plugins/ArithLex.rb",
+      "plugins/Artism.rb",
+      "plugins/Barf.rb",
+      "plugins/BotTools.rb",
+      "plugins/Circumstantial.rb",
+      "plugins/CodeView.rb",
+      "plugins/DynPlug.rb",
+      "plugins/FuckMyLife.rb",
+      "plugins/Helo.rb",
+      "plugins/Help.rb",
+      "plugins/Loggr.rb",
+      "plugins/Markovian.rb",
+      "plugins/Ollama.rb",
+      "plugins/Pastebin.rb",
+      "plugins/PlugTool.rb",
+      "plugins/RawCmd.rb",
+      "plugins/RawDog.rb",
+      "plugins/Regices.rb",
+      "plugins/Reminder.rb",
+      "plugins/Replace.rb",
+      "plugins/Say.rb",
+      "plugins/SocialEyes.rb",
+      "plugins/Throttle.rb",
+      "plugins/URLInfo.rb",
+      "plugins/URLThief.rb",
+      "plugins/Unixfun.rb",
+      "plugins/Voteage.rb"
+    ],
+    "ai_tools": [
+      "tools/bash.rb",
+      "tools/file_ops.rb",
+      "tools/web_fetch.rb"
+    ],
+    "mixins": [
+      "mixins/authed.r"
+    ],
+    "config": [
+      ".env.example",
+      "Gemfile",
+      "Rakefile",
+      ".yardopts"
+    ],
+    "tests": [
+      "verify.rb",
+      "test_arith_backtrain.rb",
+      "test_arith_lex.rb",
+      "test_cloud_failover.rb",
+      "test_toilet_random.rb"
+    ]
+  },
+  "invariants_documented_in_code": [
+    {
+      "where": "classes/CloudInference.rb (class comment + chat)",
+      "what": "IRC caller identity namespaced as irc:<nick> in X-Harness-User so a nick cannot collide with another caller's same-named user; irc/system sentinels verbatim, no double-prefix"
+    },
+    {
+      "where": "classes/CloudInference.rb, plugins/Ollama.rb (class comments)",
+      "what": "never hardcode model names or provider tables; providers/models negotiated live from 343-harness /health and /v1/models, validated at set time, colon-safe <provider>:<model> parsing"
+    },
+    {
+      "where": "classes/Util.rb (module comment)",
+      "what": "SQLite rows are string-keyed; Mongo-shaped collection/cursor API; canonical server names via hton"
+    },
+    {
+      "where": "classes/CinchPatch.rb, classes/HotReloader.rb",
+      "what": "reload-safe patching via Module.prepend, never alias_method chains; syntax-check-then-reload abort semantics"
+    },
+    {
+      "where": "classes/Hooks.rb",
+      "what": "ACL identity is the NickServ account, not the claimable nick"
+    },
+    {
+      "where": "classes/PluginBase.rb",
+      "what": "plugin/command DSL: cmd/subcmd registration, @@commands help registry, ACL gating, async + flood-safe replies"
+    }
+  ],
+  "skipped": [
+    {
+      "path": "classes/disabled/",
+      "why": "disabled code, not loaded or in YARD globs"
+    },
+    {
+      "path": "plugins/disabled/",
+      "why": "disabled code, not loaded or in YARD globs"
+    },
+    {
+      "path": "plugins/wip/",
+      "why": "work in progress (two empty files), not loaded"
+    },
+    {
+      "path": "mixins/authed.r",
+      "why": "empty file (0 bytes), nothing to document"
+    },
+    {
+      "path": "Ideas/RainbowPuke.rb",
+      "why": "idea sketch outside classes/plugins/tools surfaces"
+    },
+    {
+      "path": "setup_db.py",
+      "why": "Python setup script; covered by docs/DATABASE_AND_STORAGE.md prose"
+    }
+  ]
+}

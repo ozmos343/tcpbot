@@ -72,6 +72,7 @@ class URLThief
     end
   end
 
+  # Command handler replying with a random archived URL.
   def url_rand(m)
     server = Util::Util.instance.hton(m.bot)
     row = Util::Util.instance.db.get_first_row(
@@ -86,6 +87,7 @@ class URLThief
     end
   end
 
+  # Channel listener archiving posted URLs with titles; the bot's own output is excluded so paste/overflow links do not archive themselves.
   def listen(m)
     text = m.message
     #user = m.user.nick

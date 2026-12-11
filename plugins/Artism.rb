@@ -79,6 +79,7 @@ class Artism
 
   timer 30.minutes, method: :gather_files
 
+  # Opens the art database lazily via {#art_db}; capture state starts empty per plugin instance.
   def initialize(*args)
     super
     @db_path = File.expand_path("../etc/art.sqlite3", __dir__)
@@ -88,10 +89,12 @@ class Artism
     gather_files
   end
 
+  # @return [SQLite3::Database] memoized etc/art.sqlite3 handle (string-keyed rows)
   def art_db
     @art_db ||= SQLite3::Database.new(@db_path, results_as_hash: true)
   end
 
+  # @return [Array] indexed art entries available for playback/listing
   def gather_files
     puts "[Artism] Loading art index from #{@db_path}..."
     if File.exist?(@db_path)
@@ -130,6 +133,7 @@ class Artism
     end
   end
 
+  # Command handler: plays a random art piece through the throttled streamer.
   def artspew(m)
     row = art_db.get_first_row("SELECT name FROM art ORDER BY RANDOM() LIMIT 1")
     if row
@@ -139,6 +143,7 @@ class Artism
     end
   end
 
+  # Command handler: lists/searches art names; long results overflow to paste instead of flooding.
   def artlist(m, query = nil)
     list = []
     if query.nil? || query.strip.empty?
@@ -203,6 +208,7 @@ class Artism
     m.reply "#{m.user.nick}: [Artism] Now listening for '#{clean_name}'#{warning}. Paste your art now! Send :art.done when finished or :art.cancel to abort."
   end
 
+  # Listener feeding an active :art.listen capture; lines from other users/channels are ignored so a capture cannot be hijacked mid-paste.
   def capture_line(m)
     return if m.user.nil?
     key = m.user.nick.downcase
@@ -222,6 +228,7 @@ class Artism
     end
   end
 
+  # Command handler (:art.done): persists the captured art with the capturer's provenance.
   def save_listen(m)
     key = m.user.nick.downcase
     session = nil
@@ -277,6 +284,7 @@ class Artism
     end
   end
 
+  # Command handler discarding the active capture without saving.
   def cancel_listen(m)
     key = m.user.nick.downcase
     session = nil
@@ -292,6 +300,7 @@ class Artism
     end
   end
 
+  # Command handler reporting the active capture, if any.
   def listen_status(m)
     key = m.user.nick.downcase
     session = @listen_mutex.synchronize { @listening_sessions[key] }
@@ -308,10 +317,12 @@ class Artism
   # Provenance & Metadata Commands
   # ==========================================
 
+  # Command handler listing art saved by the sender.
   def list_my_art(m)
     list_user_art(m, nil)
   end
 
+  # Command handler listing art saved by another nick.
   def list_user_art(m, user_query)
     target_author = if user_query && !user_query.strip.empty?
       user_query.strip
@@ -349,6 +360,7 @@ class Artism
     end
   end
 
+  # Command handler showing provenance/details for one art piece.
   def art_info(m, art_name)
     art_name = art_name.strip
     row = art_db.get_first_row(
@@ -368,6 +380,7 @@ class Artism
     end
   end
 
+  # Command handler viewing/setting the 'art' throttle tag (see Util::ThrottleManager).
   def art_throttle(m, args = nil)
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue 'default'
     if args.nil? || args.strip.empty?

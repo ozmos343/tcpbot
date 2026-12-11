@@ -57,6 +57,7 @@ class Markovian
     end
   end
 
+  # Trains n-grams from one message; command lines and excluded nicks never enter the corpus.
   def process(text,user=nil)
     #puts "Markovian\n\t#{user}: #{text}"
     mkv = Markovin8or.new(2)
@@ -101,12 +102,14 @@ class Markovian
     }
   end
 
+  # Command handler generating a chain of the requested length, optionally seeded.
   def markov(m,length=nil,seed=nil)
     out = start(m,seed,length == nil ? length : length.to_i)
     puts "markov out:\n\t#{out}"
     m.reply(out)
 
   end
+  # Command handler fetching a URL's text into the corpus; fetched content is training data only, never executed.
   def chainsaw(m, url) 
     #uri = URI.parse url rescue nil
     uri = nil
@@ -134,6 +137,7 @@ class Markovian
     end
     m.reply("#{m.user.nick}: #{e} (CHAINSAW SUCCESSFUL!)")
   end
+  # @return [Hash, nil] random n-gram row, optionally constrained to a seed head
   def getRandomRow(seed = nil)
     if seed.nil?
       row = Util::Util.instance.db.get_first_row("SELECT head, tails FROM markov_ngrams ORDER BY RANDOM() LIMIT 1")
@@ -147,6 +151,7 @@ class Markovian
     end
   end
 
+  # Generation walk shared by the command handler; stops on a dead-end head rather than looping.
   def start(m=nil, seed=nil, words=nil)
     db = Util::Util.instance.getCollection("markov","ngrams") 
     res = ""
@@ -230,6 +235,7 @@ class Markovian
     end
     return sentences.map { |e| e.join " " }.join(". ")
   end
+  # @return [Hash, nil] n-gram row for an exact head word
   def getRow(head)
     row = Util::Util.instance.db.get_first_row("SELECT head, tails FROM markov_ngrams WHERE head = ?", head)
     if row

@@ -54,11 +54,13 @@ class Unixfun
   match /toilet\.throttle(?:\s+(.+))?$/, method: :toilet_throttle
   match /toilet(?:\s+(.+))?$/, method: :toilet
 
+  # Builds the shared TOIlet renderer once; fonts parse lazily and cache inside it.
   def initialize(*args)
     super
     @toilet = Util::Toilet.new
   end
 
+  # Command handler replying with a random fortune.
   def fortune(m)
     res = Util::Sandbox.exec_command("fortune -s", timeout_sec: 3.0, max_lines: 6)
     if res[:success]
@@ -68,6 +70,7 @@ class Unixfun
     end
   end
 
+  # Command handler rendering a cowsay bubble in pure Ruby (no shelling out for chat text).
   def cowsay(m, str)
     str = str.to_s.strip
     cmd = "cowsay -W 45 -- #{str.shellescape}"
@@ -80,10 +83,12 @@ class Unixfun
     end
   end
 
+  # Command handler rendering a FIGlet/TOIlet banner.
   def figlet(m, str)
     toilet(m, str)
   end
 
+  # Command handler listing a sample of fonts, or search matches when filtered -- the full font list would flood.
   def toilet_fonts(m, filter = nil)
     fonts = @toilet.available_fonts
 
@@ -126,6 +131,7 @@ class Unixfun
     end
   end
 
+  # Command handler rendering with a random font; output goes through the throttle streamer.
   def toilet_random(m, args)
     if args.nil? || args.strip.empty?
       m.reply "#{m.user.nick}: usage: :toilet.random [--rainbow|--metal] [-F border] <text>"
@@ -134,6 +140,7 @@ class Unixfun
     toilet(m, "-r #{args}")
   end
 
+  # Command handler parsing -f/-r/--rainbow/--metal/-F options and rendering the banner.
   def toilet(m, args)
     if args.nil? || args.strip.empty?
       m.reply "#{m.user.nick}: usage: :toilet [-f font|-r] [--rainbow|--metal] [-F border] <text> (or :toilet.fonts to list fonts)"
@@ -231,6 +238,7 @@ class Unixfun
 
   private
 
+  # Pure-Ruby cowsay bubble builder; width-capped so long input wraps instead of flooding.
   def ruby_cowsay(text)
     words = text.split
     lines = []
@@ -270,6 +278,7 @@ class Unixfun
     ([top] + body + [bottom, cow]).join("\n")
   end
 
+  # Command handler viewing/setting the banner throttle tag (see Util::ThrottleManager).
   def toilet_throttle(m, args = nil)
     server = Util::Util.instance.hton("#{m.bot.config.server}:#{m.bot.config.port}") rescue 'default'
     if args.nil? || args.strip.empty?

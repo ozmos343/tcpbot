@@ -207,6 +207,8 @@ class Help
 
   private
 
+  # Case-insensitive exact lookup in the @@commands registry.
+  # @return [String, nil] registry key
   def find_exact_key(cmds, target)
     t = target.to_s.downcase
     return target if cmds.key?(target)
@@ -214,6 +216,7 @@ class Help
     cmds.keys.find { |k| k.sub(/^:/, '').downcase == t }
   end
 
+  # @return [Array<String>] immediate dotted children of a command, for :help drill-down
   def direct_subcommands(cmds, parent)
     prefix = "#{parent}."
     cmds.keys.map { |k| k.sub(/^:/, '').downcase }
@@ -223,6 +226,7 @@ class Help
         .sort
   end
 
+  # Guards the unknown-command suggester: text some plugin actually handles must never draw a 'did you mean' reply.
   def message_matches_any_plugin?(m, text)
     return false unless m.bot && m.bot.respond_to?(:plugins)
 

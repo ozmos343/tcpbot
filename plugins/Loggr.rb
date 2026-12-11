@@ -19,6 +19,7 @@ class Loggr
 
   BURST_WINDOW = 2.0 # Inactivity window in seconds to seal and evaluate a burst
 
+  # Buffer state is per plugin instance and mutex-guarded; bursts flush on inactivity, not on a timer thread.
   def initialize(*args)
     super
     @buffers = {}
@@ -71,6 +72,7 @@ class Loggr
 
   private
 
+  # Caller holds @mutex. Arms the burst-seal watcher for one server/channel/user key.
   def start_watcher_locked(key)
     Thread.new do
       loop do
@@ -92,6 +94,7 @@ class Loggr
     end
   end
 
+  # Caller holds @mutex. Seals a burst: art bursts collapse to one summarized log row, ordinary chat logs line by line.
   def flush_buffer_locked(key)
     buf = @buffers.delete(key)
     return unless buf && !buf[:messages].empty?

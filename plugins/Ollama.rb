@@ -21,6 +21,16 @@ require_relative '../classes/ToolManager.rb'
 # - Token usage audit ledger and cycle quota tracking with auto-rotation
 #
 # @author [0] Core Team
+# Provider/model invariant: nothing here hardcodes model names or a provider
+# table. :ai.providers, :ai.provider, :ai.models, :ai.setmodel, and
+# :ai.session model all read the live negotiated registry through
+# CloudInference (343-harness /health + /v1/models), and a model is validated
+# against that list at set time -- invalid IDs are rejected immediately with
+# valid models or closest matches, never stored to fail later at chat time.
+# Model IDs contain colons (llama3.1:8b, vendor/model:free), so
+# <provider>:<model> splits on the first colon only, and only when the prefix
+# is a live provider; unambiguous omitted-tag shorthand resolves against the
+# live list. See AGENTS.md and CloudInference.
 class Ollama
   include Cinch::Plugin
   include Hooks::ACLHook
@@ -160,6 +170,7 @@ class Ollama
 
   match(/ai\.system (.+)/, method: :set_system)
 
+  # Defaults only: 'auto' model (harness routes) and the persona prompt. No provider or model list is baked in -- see the class invariant.
   def initialize(*args)
     super
     @default_model = "auto"
@@ -1320,6 +1331,7 @@ class Ollama
 
   private
 
+  # Background Ollama model pull streaming progress into @pull_tasks for :ai.pull.status; runs off the handler thread because pulls take minutes.
   def stream_pull(model_name, channel, user_nick)
     endpoint = "/api/pull"
     payload = { name: model_name, stream: true }
@@ -1403,12 +1415,14 @@ class Ollama
     channel ? channel.send(msg) : puts(msg)
   end
 
+  # @return [String] persisted provider choice for the server, 'harness' (auto-route) by default -- a stored name is revalidated against the live registry before use
   def get_active_provider(server)
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => 'ai_provider' }).first
     row ? row['val'].to_s.downcase : 'harness'
   end
 
+  # @return [String] persisted model for the provider, or 'auto'; stored values were validated at set time against the live list
   def get_active_model(server, provider = nil)
     prov = provider ? provider.to_s.downcase : get_active_provider(server)
     conf = Util::Util.instance.getCollection("extendobot", "config")
@@ -1418,10 +1432,13 @@ class Ollama
     @default_model
   end
 
+  # Boost currently means harness auto-routing; kept as a seam so a pinned boost target can return without touching callers.
+  # @return [Array(String, String)]
   def get_boost_target(_server)
     ['harness', 'auto']
   end
 
+  # Persisted prompt wins over the built-in persona, so :ai.system survives reloads.
   def get_system_prompt(server, provider = 'ollama')
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => 'ollama_system' }).first
@@ -1434,6 +1451,7 @@ class Ollama
     end
   end
 
+  # Per-target turn ceiling before auto-compression, with a server-wide fallback key.
   def get_context_limit(server, target)
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => "context_limit_#{target}" }).first
@@ -1441,6 +1459,7 @@ class Ollama
     row ? row['val'].to_i : @default_context_limit
   end
 
+  # Per-target estimated-token ceiling before auto-compression, with a server-wide fallback key.
   def get_token_limit(server, target)
     conf = Util::Util.instance.getCollection("extendobot", "config")
     row = conf.find({ 'server' => server, 'key' => "token_limit_#{target}" }).first
@@ -1448,11 +1467,13 @@ class Ollama
     row ? row['val'].to_i : @default_token_limit
   end
 
+  # Same chars-per-token heuristic as CloudInference; budgeting only, never billing.
   def estimate_tokens(text)
     return 0 if text.nil? || text.empty?
     (text.length / 3.8).ceil
   end
 
+  # Estimated context size including summary and system prompt -- the number compression decisions are made on.
   def context_tokens(ctx, system_text)
     return 0 unless ctx
     total_chars = system_text.to_s.length
@@ -1658,6 +1679,7 @@ class Ollama
     end
   end
 
+  # One-line, length-capped tool-call preview for IRC; full arguments stay out of channel.
   def format_tool_preview(name, args)
     case name.to_s
     when 'bash'
@@ -1676,6 +1698,7 @@ class Ollama
     end
   end
 
+  # Compresses older turns into the session summary, keeping the most recent turns verbatim. The summarizer call identifies as the 'system' harness user, not the requesting nick, so its usage never lands in a person's ledger bucket.
   def summarize_session!(server, target, session_name, provider, model, target_name)
     sess = SessionManager.instance.get_or_create(server, target, session_name)
     messages = sess[:messages].dup
@@ -1734,12 +1757,14 @@ class Ollama
     [true, new_summary, count_compressed]
   end
 
+  # Legacy-context shim delegating to {#summarize_session!} on the default session.
   def summarize_context!(context_key, server, provider, model, target_name)
     target = target_name.to_s.downcase
     sess_name = SessionManager::DEFAULT_SESSION
     summarize_session!(server, target, sess_name, provider, model, target_name)
   end
 
+  # Direct local-Ollama HTTP for registry/pull operations the harness does not proxy; fail-soft nil on any error.
   def query_ollama(endpoint, payload = nil)
     base_url = ENV['OLLAMA_HOST'] || "http://127.0.0.1:11434"
     base_url = "http://#{base_url}" unless base_url.start_with?("http")

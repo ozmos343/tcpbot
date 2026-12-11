@@ -44,6 +44,7 @@ class DynPlug
 	match /hotswap/, method: :hotswap
 	
 	
+	# ACL-gated: fetches plugin source from a URL and loads it live. This is remote code execution by design -- the ACL check is the only gate, keep its level high.
 	def dynload(m, modname, url) 
 		if(!aclcheck(m)) 
 			m.reply("#{m.user.nick}: your access level is not high enough for this command.")
@@ -77,6 +78,7 @@ class DynPlug
 		end
 	end
 
+	# ACL-gated: reloads one plugin file (or all, via hotswap) on the running bot.
 	def reload(m, modname) 
 		if(!aclcheck(m)) 
 			m.reply("#{m.user.nick}: your access level is not high enough for this command.")
@@ -89,6 +91,7 @@ class DynPlug
 		unload(m, modname)
 		mload(m, modname)
 	end
+	# ACL-gated: unregisters a plugin without deleting its file.
 	def unload(m, modname) 
 		if(!aclcheck(m)) 
 			m.reply("#{m.user.nick}: your access level is not high enough for this command.")
@@ -103,6 +106,7 @@ class DynPlug
 		end
 	end
 
+	# ACL-gated: loads a plugin from plugins/ by class name.
 	def mload(m, modname) 
 		if(!aclcheck(m)) 
 			m.reply("#{m.user.nick}: your access level is not high enough for this command.")
@@ -143,6 +147,7 @@ class DynPlug
 		end
 	end
 
+    # ACL-gated: full syntax-checked reload of core files and plugins (Util::HotReloader); aborts untouched on any syntax error.
     def hotswap(m)
         response = "#{m.user.nick}: "
         if(!aclcheck(m)) 
@@ -154,6 +159,7 @@ class DynPlug
         m.reply response
     end
 
+    # Alias path to the same full reload as {#hotswap}.
     def coreload(m)
         hotswap(m)
     end

@@ -8,13 +8,20 @@ require_relative '../classes/Util.rb'
 class SocialEyes
   include Util::PluginHelper
 
+  # One trigger rule: a Regexp plus the callable that produces the reply text.
   Opticon = Struct.new(:match, :callback) do
+    # @return [Boolean] rule is usable; invalid specs are dropped at build time
     def valid?; match.is_a?(Regexp) && callback.respond_to?(:call); end
+    # @return [MatchData, nil]
     def test(str); str.match(match); end
+    # @return [String] reply text from the rule's callback
     def stdout; callback.call; end
+    # Replaces the trigger regexp in place.
     def match!(m); self.match = m; end
+    # Replaces the reply callback in place.
     def callback!(&cb); self.callback = cb; end
   end
+  # Builds the trigger table and per-trigger cooldowns; cooldowns exist so ambient triggers cannot be farmed into flood.
   def initialize(*args)
     super
     @responses = [
@@ -34,6 +41,7 @@ class SocialEyes
     @cooldown_mutex = Mutex.new
   end
   
+  # @return [String] contents of a random file from etc/5ive
   def five_alive
     files = Dir.glob("*", base: "etc/5ive")
     file = files.sample
@@ -43,6 +51,8 @@ class SocialEyes
     return res
   end
 
+  # Normalizes a trigger spec (fixed response or method) into an Opticon.
+  # @raise [RuntimeError] when the spec has no match
   def mak(spec)
     raise "no match provided" if spec[:match].nil?
     match = spec[:match]
@@ -63,6 +73,7 @@ class SocialEyes
     end
   end
 
+  # Registers a trigger action built from the current spec state.
   def add_act
     act = Opticon.new
     raise "block required" unless block_given?
@@ -74,12 +85,14 @@ class SocialEyes
     end
   end
 
+  # @return [String, nil] reply for the first matching trigger, nil when nothing matches or cooldown suppresses it
   def scan(msg)
     @actions.find { |i| i.test(msg) }
   end
   include Cinch::Plugin
   listen_to :message
 
+  # Channel listener: ambient triggers only, command-prefixed lines belong to plugins.
   def listen(m)
     msg = m.message
     return if msg.nil? || msg.empty?
